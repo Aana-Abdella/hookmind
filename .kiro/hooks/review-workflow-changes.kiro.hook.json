@@ -1,0 +1,13 @@
+{
+  "name": "Review workflow changes",
+  "description": "Ask the Kiro agent to review workflow/API/worker edits for validation, tenant isolation, state handling, and test coverage.",
+  "version": "1",
+  "when": {
+    "type": "fileEdited",
+    "patterns": ["apps/backend/app/api/workflows.py", "apps/backend/app/api/executions.py", "apps/backend/app/services/workflow_service.py", "apps/backend/app/schemas/workflow.py", "apps/backend/app/worker/tasks.py"]
+  },
+  "then": {
+    "type": "askAgent",
+    "prompt": "Review the changed workflow automation code against .kiro/steering/product.md, .kiro/steering/security.md, and .kiro/specs/workflow-automation/requirements.md. Identify concrete regressions in tenant access, validation, state transitions, queue failure handling, and tests. Do not modify files; report findings with paths and severity."
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "Review configuration changes",
+  "description": "Review changes to runtime configuration and deployment files for leaked secrets and stale service paths.",
+  "version": "1",
+  "when": {
+    "type": "fileEdited",
+    "patterns": [".env*", "infra/docker/**", "apps/backend/Dockerfile", "apps/frontend/Dockerfile", ".gitignore"]
+  },
+  "then": {
+    "type": "askAgent",
+    "prompt": "Review the edited configuration for committed credentials, unsafe defaults, mismatched paths, and missing documentation. Treat values as sensitive; do not repeat secret values. Report findings only and do not modify files."
+  }
+}

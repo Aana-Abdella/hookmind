@@ -82,16 +82,16 @@ def retry_execution(
 ):
     _ = organizationId
 
-    log = db.query(LogEntry).filter(LogEntry.id == execution_id).first()
+    query = db.query(LogEntry).filter(LogEntry.id == execution_id)
+    if current_user.role != "ADMIN":
+        query = query.filter(LogEntry.tenant_id == current_user.tenant_id)
+    log = query.first()
     if not log:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Execution not found")
 
     workflow = db.query(Workflow).filter(Workflow.id == log.workflow_id).first()
     if not workflow:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found")
-
-    if current_user.role != "ADMIN" and log.tenant_id != current_user.tenant_id:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Execution not found")
 
     log.status = LogStatusEnum.PENDING
     log.error_message = None
@@ -112,11 +112,11 @@ def cancel_execution(
 ):
     _ = organizationId
 
-    log = db.query(LogEntry).filter(LogEntry.id == execution_id).first()
+    query = db.query(LogEntry).filter(LogEntry.id == execution_id)
+    if current_user.role != "ADMIN":
+        query = query.filter(LogEntry.tenant_id == current_user.tenant_id)
+    log = query.first()
     if not log:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Execution not found")
-
-    if current_user.role != "ADMIN" and log.tenant_id != current_user.tenant_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Execution not found")
 
     if log.status == LogStatusEnum.SUCCESS:
