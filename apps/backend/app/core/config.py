@@ -52,7 +52,7 @@ class Settings(BaseSettings):
     api_rate_limit: str = "120/minute"
 
     free_plan_limit: int = 100
-    admin_seed_email: str = "admin@flowforge.local"
+    admin_seed_email: str = "admin@example.com"
     admin_seed_password: str = "Admin@12345"
 
     @field_validator("cors_origins", mode="before")
