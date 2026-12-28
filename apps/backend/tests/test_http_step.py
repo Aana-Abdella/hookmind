@@ -29,8 +29,8 @@ Coverage
 23. Slow response: overall deadline fires during streaming read.
 """
 
-from app.models.entities import StepStatusEnum
 from __future__ import annotations
+from app.models.entities import StepStatusEnum
 
 import socket
 import time
