@@ -60,3 +60,4 @@ __pycache__/
 backend-fastapi/.venv/
 backend-fastapi/test.db
 apps/backend/test.db
+*.tsbuildinfo
