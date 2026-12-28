@@ -16,6 +16,7 @@ os.environ.setdefault("CORS_ORIGINS", "http://localhost:3000")
 os.environ.setdefault("OPENAI_API_KEY", "")
 os.environ.setdefault("BACKEND_PUBLIC_URL", "http://localhost:4000")
 os.environ.setdefault("ADMIN_SEED_PASSWORD", "Admin@12345")
+os.environ.setdefault("HEADER_ENCRYPTION_KEY", "test-header-encryption-key-00001")
 
 from app.db.base import Base
 from app.db.session import get_db

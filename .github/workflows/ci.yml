@@ -34,6 +34,7 @@ jobs:
           JWT_SECRET: test-secret-key-12345678901234567890
           JWT_REFRESH_SECRET: test-refresh-secret-123456789012345
           ADMIN_SEED_PASSWORD: Admin@12345
+          HEADER_ENCRYPTION_KEY: test-header-encryption-key-00001
         run: python -m pytest -v
 
   frontend:

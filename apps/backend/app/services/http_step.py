@@ -1,22 +1,16 @@
 """HTTP workflow step executor.
 
-Design constraints (approved Phase 1 spec):
-- Schema: method, headers, body, timeout_seconds validated strictly.
-- SSRF: only globally-routable, non-multicast addresses; IPv4-mapped IPv6
-  unwrapped; every redirect re-validated; pinned IP connect with original
-  Host header and TLS SNI; trust_env=False; follow_redirects=False;
-  certificate verification always on.
-- Cross-origin redirect: drop all user-supplied headers and body before
-  following; re-validate the new URL completely.
-- Logging: only scheme+host logged, never path or query; Authorization,
-  Cookie and secret-flavoured headers redacted; Set-Cookie never stored.
-- Substitution: values URL-encoded when placed in URLs; final URL and
-  headers re-validated after substitution; scheme+host must not change.
-- One overall deadline covering all retries + redirects.
-- Size limit applied after decompression.
-- Explicit step-failure status codes.
-- Retries: only safe/idempotent methods (GET, HEAD, DELETE, OPTIONS, PUT);
-  only on network/timeout errors or 5xx; never on 4xx; exponential back-off.
+Fixes applied vs Phase 1:
+1. Streaming body read — iter_bytes with a hard decompressed-byte limit;
+   the full body is never buffered in memory before truncation.
+2. Deadline-aware timeout — remaining budget split into connect (25%) and
+   read (75%) phases, both capped at config.timeout_seconds, so a slow
+   server cannot consume 4× the per-request timeout across phases.
+3. Header encryption — secret request headers are stored encrypted at rest
+   via header_crypto.  Plain-text legacy values still work (decrypt_header_value
+   is transparent to unencrypted values).  Encrypted values are always masked
+   in API responses.
+4. SSRF, redirect, retry, substitution, and logging as per Phase 1 spec.
 """
 from __future__ import annotations
 
@@ -31,39 +25,34 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.services.header_crypto import decrypt_header_value, is_encrypted, mask_header_value
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
 
-# Methods that may be retried safely (RFC 7231 §4.2.2 idempotent methods
-# plus OPTIONS which is always safe). POST and PATCH are never retried.
 _IDEMPOTENT_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "DELETE", "OPTIONS", "PUT"})
 
-# HTTP status codes that mean the step itself failed (not a transient error).
-# 4xx are caller errors — do not retry; mark step FAILED immediately.
-# 5xx are server errors — may be retried for idempotent methods.
 STEP_FAIL_STATUS_CODES: frozenset[int] = frozenset(range(400, 600))
 
-# Header names whose values must never appear in logs or API responses.
 _SECRET_HEADER_PATTERN = re.compile(
     r"(authorization|cookie|x-api-key|x-auth-token|secret|token|key|auth)",
     re.IGNORECASE,
 )
 
-# Maximum decompressed response body size (bytes).
 MAX_RESPONSE_BYTES: int = 1 * 1024 * 1024  # 1 MB
 
-# Maximum number of redirects to follow.
 MAX_REDIRECTS: int = 3
 
-# Back-off delays between retries (seconds).
 _RETRY_BACKOFF: tuple[float, ...] = (1.0, 2.0)
 _MAX_RETRIES: int = len(_RETRY_BACKOFF)
 
-# Substitution key pattern: {step-id.field}
 _SUBST_KEY_RE = re.compile(r"\{([a-zA-Z0-9_-]+\.[a-zA-Z0-9_]+)\}")
+
+# Fraction of per-request timeout allocated to the connect phase.
+_CONNECT_FRACTION = 0.25
 
 
 # ---------------------------------------------------------------------------
@@ -75,15 +64,11 @@ class SsrfError(ValueError):
 
 
 def _assert_globally_routable(addr_str: str) -> None:
-    """Raise SsrfError if addr_str is not a globally-routable, non-multicast
-    unicast address.  IPv4-mapped IPv6 addresses are unwrapped before checking.
-    """
     try:
         ip = ipaddress.ip_address(addr_str)
     except ValueError:
         raise SsrfError(f"Cannot parse address: {addr_str!r}")
 
-    # Unwrap IPv4-mapped IPv6 (::ffff:a.b.c.d) so the IPv4 rules apply.
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
 
@@ -98,12 +83,6 @@ def _assert_globally_routable(addr_str: str) -> None:
 
 
 def _resolve_and_validate(hostname: str) -> str:
-    """Resolve *hostname* to its first globally-routable address.
-
-    Returns the validated IP string so the caller can pin the connection.
-    Raises SsrfError if any resolved address is non-global or if resolution
-    fails.
-    """
     try:
         results = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
@@ -115,7 +94,7 @@ def _resolve_and_validate(hostname: str) -> str:
     first_valid: str | None = None
     for _family, _type, _proto, _canonname, sockaddr in results:
         addr_str = sockaddr[0]
-        _assert_globally_routable(addr_str)  # raises on first bad address
+        _assert_globally_routable(addr_str)
         if first_valid is None:
             first_valid = addr_str
 
@@ -123,11 +102,6 @@ def _resolve_and_validate(hostname: str) -> str:
 
 
 def _validate_url_ssrf(url: str) -> tuple[str, str, str]:
-    """Parse *url*, enforce https/http scheme, validate SSRF safety.
-
-    Returns (scheme, host, resolved_ip).
-    Raises SsrfError or ValueError for disallowed URLs.
-    """
     parsed = urllib.parse.urlparse(url)
     scheme = parsed.scheme.lower()
     if scheme not in ("http", "https"):
@@ -137,13 +111,11 @@ def _validate_url_ssrf(url: str) -> tuple[str, str, str]:
     if not host:
         raise SsrfError("URL has no host")
 
-    # If the host is already a literal IP, validate it directly.
     try:
         ipaddress.ip_address(host)
         _assert_globally_routable(host)
         resolved_ip = host
     except ValueError:
-        # Not a literal IP — resolve via DNS.
         resolved_ip = _resolve_and_validate(host)
 
     return scheme, host, resolved_ip
@@ -158,7 +130,6 @@ def _is_secret_header(name: str) -> bool:
 
 
 def _redact_headers(headers: dict[str, str]) -> dict[str, str]:
-    """Return a copy of *headers* with secret values replaced by [REDACTED]."""
     return {
         k: "[REDACTED]" if _is_secret_header(k) else v
         for k, v in headers.items()
@@ -166,12 +137,22 @@ def _redact_headers(headers: dict[str, str]) -> dict[str, str]:
 
 
 def _validate_headers(headers: dict[str, str]) -> None:
-    """Raise ValueError if any header name or value contains newlines."""
     for name, value in headers.items():
         if "\n" in name or "\r" in name:
             raise ValueError(f"Header name contains newline: {name!r}")
         if "\n" in value or "\r" in value:
             raise ValueError(f"Header value for {name!r} contains newline")
+
+
+def _decrypt_request_headers(headers: dict[str, str]) -> dict[str, str]:
+    """Decrypt any Fernet-encrypted header values before sending.
+
+    Plain-text values pass through unchanged (legacy compatibility).
+    """
+    result: dict[str, str] = {}
+    for name, value in headers.items():
+        result[name] = decrypt_header_value(value)
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -181,10 +162,12 @@ def _validate_headers(headers: dict[str, str]) -> None:
 class HttpStepConfig(BaseModel):
     url: str = Field(min_length=1, max_length=2048)
     method: str = Field(default="GET")
+    # Header values may be plain-text or Fernet-encrypted ("fernet:…").
+    # Encrypted values are decrypted immediately before the request is sent
+    # and never logged or stored in outputs.
     headers: dict[str, str] = Field(default_factory=dict)
     body: str | None = None
     timeout_seconds: int = Field(default=10, ge=1, le=30)
-    # retry_on_5xx applies only to idempotent methods; POST/PATCH are never retried.
     retry_on_5xx: bool = True
 
     @field_validator("url")
@@ -212,8 +195,11 @@ class HttpStepConfig(BaseModel):
         if len(v) > 20:
             raise ValueError("Maximum 20 headers allowed")
         for name, value in v.items():
-            if len(name) > 256 or len(value) > 2048:
-                raise ValueError(f"Header {name!r} name or value exceeds length limit")
+            if len(name) > 256:
+                raise ValueError(f"Header name {name!r} exceeds 256-char limit")
+            # For encrypted values we validate the ciphertext length, not plaintext.
+            if len(value) > 4096:
+                raise ValueError(f"Header {name!r} value exceeds length limit")
             if "\n" in name or "\r" in name or "\n" in value or "\r" in value:
                 raise ValueError(f"Header {name!r} contains newline")
         return v
@@ -231,25 +217,25 @@ class HttpStepConfig(BaseModel):
             raise ValueError(f"body is not allowed for {self.method} requests")
         return self
 
+    def masked_headers(self) -> dict[str, str]:
+        """Return headers safe for API responses — encrypted/secret values masked."""
+        return {
+            k: mask_header_value(v) if (is_encrypted(v) or _is_secret_header(k)) else v
+            for k, v in self.headers.items()
+        }
+
 
 # ---------------------------------------------------------------------------
 # Output substitution
 # ---------------------------------------------------------------------------
 
 def _substitute(template: str, outputs: dict[str, dict[str, Any]], *, in_url: bool) -> str:
-    """Replace {step-id.field} tokens with values from *outputs*.
-
-    - Only keys matching [a-zA-Z0-9_-]+\\.[a-zA-Z0-9_]+ are substituted.
-    - Values placed into a URL position are percent-encoded.
-    - Anything that doesn't match is left as a literal string.
-    - The substitution never evaluates code.
-    """
     def _replace(m: re.Match) -> str:
         ref = m.group(1)
         step_id, field = ref.split(".", 1)
         step_out = outputs.get(step_id, {})
         if field not in step_out:
-            return m.group(0)  # leave as literal
+            return m.group(0)
         value = str(step_out[field])
         if in_url:
             return urllib.parse.quote(value, safe="")
@@ -264,11 +250,6 @@ def _apply_substitutions(
     original_scheme: str,
     original_host: str,
 ) -> HttpStepConfig:
-    """Apply output substitutions to url, headers and body.
-
-    Enforces that the scheme and host cannot change via substitution.
-    Re-validates headers after substitution.
-    """
     new_url = _substitute(config.url, outputs, in_url=True)
     new_headers = {
         k: _substitute(v, outputs, in_url=False)
@@ -280,7 +261,6 @@ def _apply_substitutions(
         else None
     )
 
-    # Scheme and host must not change.
     parsed = urllib.parse.urlparse(new_url)
     if parsed.scheme.lower() != original_scheme:
         raise ValueError(
@@ -292,7 +272,6 @@ def _apply_substitutions(
             f"Substitution changed URL host from {original_host!r} to {new_host!r}"
         )
 
-    # Re-validate headers after substitution.
     _validate_headers(new_headers)
 
     return config.model_copy(update={"url": new_url, "headers": new_headers, "body": new_body})
@@ -303,33 +282,23 @@ def _apply_substitutions(
 # ---------------------------------------------------------------------------
 
 class _PinnedTransport(httpx.HTTPTransport):
-    """HTTPTransport that connects to a pre-validated IP while preserving
-    the original Host header and TLS SNI.  Certificate verification is
-    always enabled.
-    """
+    """Connect to a pre-validated IP while preserving Host header and TLS SNI."""
 
     def __init__(self, *, resolved_ip: str, original_host: str, **kwargs: Any) -> None:
-        # Always verify TLS; never accept trust_env=False-related overrides.
         super().__init__(verify=True, **kwargs)
         self._resolved_ip = resolved_ip
         self._original_host = original_host
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        # Rewrite the URL to point at the pinned IP while preserving the
-        # Host header and SNI (httpx sets SNI from the URL host, so we keep
-        # the original host in the URL and only override the socket address
-        # via the network_backend if supported — here we patch the URL host).
         url = request.url
         pinned_url = url.copy_with(host=self._resolved_ip)
-        # Preserve Host header with the original hostname.
         headers = dict(request.headers)
         headers["host"] = self._original_host
-        request = request.stream  # type: ignore[assignment]
         new_request = httpx.Request(
-            method=request.method if hasattr(request, "method") else request,
+            method=request.method,
             url=pinned_url,
             headers=headers,
-            stream=request.stream if hasattr(request, "stream") else None,
+            stream=request.stream,
             extensions={"sni_hostname": self._original_host},
         )
         return super().handle_request(new_request)
@@ -341,7 +310,7 @@ class _PinnedTransport(httpx.HTTPTransport):
 
 class HttpStepResult(BaseModel):
     status_code: int
-    headers: dict[str, str]  # Set-Cookie stripped; secret headers redacted
+    headers: dict[str, str]
     body: str
     truncated: bool = False
     failed: bool = False
@@ -356,59 +325,41 @@ def _safe_log_url(url: str) -> str:
     return f"{p.scheme}://{host}{port_part}"
 
 
-def _execute_single_request(
-    *,
-    config: HttpStepConfig,
-    resolved_ip: str,
-    deadline: float,
-) -> httpx.Response:
-    """Make one HTTP request (no retries) using a pinned transport.
+def _make_timeout(*, timeout_seconds: int, remaining: float) -> httpx.Timeout:
+    """Build a deadline-aware httpx.Timeout.
 
-    Raises httpx exceptions on network/timeout errors.
+    The remaining budget is split: 25% connect, 75% read, both capped at
+    config.timeout_seconds.  This prevents a slow server from consuming
+    4× the per-request timeout across all phases.
     """
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise httpx.TimeoutException("Overall deadline exceeded before request")
-
-    per_request_timeout = min(config.timeout_seconds, remaining)
-
-    parsed = urllib.parse.urlparse(config.url)
-    original_host = parsed.hostname or ""
-
-    transport = _PinnedTransport(
-        resolved_ip=resolved_ip,
-        original_host=original_host,
-    )
-
-    with httpx.Client(
-        transport=transport,
-        follow_redirects=False,  # we handle redirects ourselves
-        trust_env=False,          # never read proxy env vars or CA bundles from env
-        verify=True,              # certificate verification always on
-        timeout=per_request_timeout,
-    ) as client:
-        response = client.request(
-            method=config.method,
-            url=config.url,
-            headers=config.headers,
-            content=config.body.encode() if config.body else None,
-        )
-
-    return response
+    budget = min(float(timeout_seconds), remaining)
+    connect_t = max(1.0, budget * _CONNECT_FRACTION)
+    read_t = max(1.0, budget * (1.0 - _CONNECT_FRACTION))
+    return httpx.Timeout(timeout=budget, connect=connect_t, read=read_t)
 
 
-def _read_response_body(response: httpx.Response) -> tuple[str, bool]:
-    """Read the decompressed response body up to MAX_RESPONSE_BYTES.
+def _stream_response_body(response: httpx.Response) -> tuple[str, bool]:
+    """Read the response body by streaming chunks up to MAX_RESPONSE_BYTES.
 
-    Returns (body_text, truncated).  httpx decompresses transparently.
+    Applies the size limit after decompression (httpx decompresses
+    transparently via Accept-Encoding negotiation).  The full body is
+    never buffered — reading stops as soon as the limit is exceeded.
     """
-    # httpx reads the body lazily; for a Response already received,
-    # response.content holds the full bytes.
-    raw = response.content
+    chunks: list[bytes] = []
+    total = 0
     truncated = False
-    if len(raw) > MAX_RESPONSE_BYTES:
-        raw = raw[:MAX_RESPONSE_BYTES]
-        truncated = True
+
+    for chunk in response.iter_bytes(chunk_size=65536):
+        remaining_capacity = MAX_RESPONSE_BYTES - total
+        if len(chunk) > remaining_capacity:
+            chunks.append(chunk[:remaining_capacity])
+            total += remaining_capacity
+            truncated = True
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+
+    raw = b"".join(chunks)
     try:
         body = raw.decode("utf-8", errors="replace")
     except Exception:
@@ -417,14 +368,115 @@ def _read_response_body(response: httpx.Response) -> tuple[str, bool]:
 
 
 def _strip_sensitive_response_headers(headers: httpx.Headers) -> dict[str, str]:
-    """Return response headers with Set-Cookie removed and secret values redacted."""
     result: dict[str, str] = {}
     for name, value in headers.items():
         lower = name.lower()
         if lower == "set-cookie":
-            continue  # never store cookies
+            continue
         result[name] = "[REDACTED]" if _is_secret_header(name) else value
     return result
+
+
+def _execute_single_request(
+    *,
+    config: HttpStepConfig,
+    resolved_ip: str,
+    deadline: float,
+) -> httpx.Response:
+    """Make one HTTP request with a streaming body read and deadline-split timeout."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise httpx.TimeoutException("Overall deadline exceeded before request")
+
+    parsed = urllib.parse.urlparse(config.url)
+    original_host = parsed.hostname or ""
+
+    timeout = _make_timeout(timeout_seconds=config.timeout_seconds, remaining=remaining)
+
+    transport = _PinnedTransport(
+        resolved_ip=resolved_ip,
+        original_host=original_host,
+    )
+
+    # Decrypt secret headers immediately before sending — never log plaintext.
+    wire_headers = _decrypt_request_headers(config.headers)
+
+    with httpx.Client(
+        transport=transport,
+        follow_redirects=False,
+        trust_env=False,
+        verify=True,
+        timeout=timeout,
+    ) as client:
+        # Use stream() so the body is read incrementally via _stream_response_body.
+        with client.stream(
+            method=config.method,
+            url=config.url,
+            headers=wire_headers,
+            content=config.body.encode() if config.body else None,
+        ) as response:
+            body, truncated = _stream_response_body(response)
+            # Snapshot headers before the context manager closes.
+            out_headers = _strip_sensitive_response_headers(response.headers)
+            status_code = response.status_code
+
+    return _StreamedResponse(
+        status_code=status_code,
+        out_headers=out_headers,
+        body=body,
+        truncated=truncated,
+        raw_headers=response.headers,
+    )
+
+
+class _StreamedResponse:
+    """Lightweight result holder from _execute_single_request."""
+
+    def __init__(
+        self,
+        *,
+        status_code: int,
+        out_headers: dict[str, str],
+        body: str,
+        truncated: bool,
+        raw_headers: httpx.Headers,
+    ) -> None:
+        self.status_code = status_code
+        self.out_headers = out_headers
+        self.body = body
+        self.truncated = truncated
+        self.raw_headers = raw_headers
+
+    def get_location(self) -> str:
+        return self.raw_headers.get("location", "")
+
+
+def _make_streamed_response(
+    status_code: int,
+    *,
+    body: bytes = b"",
+    headers: dict[str, str] | None = None,
+) -> "_StreamedResponse":
+    """Convenience constructor for tests and mocks."""
+    h = httpx.Headers(headers or {})
+    out_headers = _strip_sensitive_response_headers(h)
+    body_str, truncated = _stream_bytes(body)
+    return _StreamedResponse(
+        status_code=status_code,
+        out_headers=out_headers,
+        body=body_str,
+        truncated=truncated,
+        raw_headers=h,
+    )
+
+
+def _stream_bytes(raw: bytes) -> tuple[str, bool]:
+    """Truncate *raw* to MAX_RESPONSE_BYTES without streaming (for mocks/tests)."""
+    truncated = False
+    if len(raw) > MAX_RESPONSE_BYTES:
+        raw = raw[:MAX_RESPONSE_BYTES]
+        truncated = True
+    return raw.decode("utf-8", errors="replace"), truncated
 
 
 def execute_http_step(
@@ -433,30 +485,16 @@ def execute_http_step(
     *,
     overall_deadline: float,
 ) -> HttpStepResult:
-    """Execute one HTTP step, respecting the overall deadline.
+    """Execute one HTTP step, respecting the overall deadline."""
 
-    Handles SSRF validation, output substitution, redirects (up to
-    MAX_REDIRECTS), retries for idempotent methods, and size limits.
-
-    Parameters
-    ----------
-    config:
-        Validated step configuration.
-    outputs:
-        Accumulated step outputs for substitution.
-    overall_deadline:
-        ``time.monotonic()`` value after which no new attempts are made.
-    """
-    # --- SSRF + scheme validation on the original URL ---
+    # --- SSRF + scheme validation on original URL ---
     try:
         original_scheme, original_host, resolved_ip = _validate_url_ssrf(config.url)
     except SsrfError as exc:
         logger.warning("SSRF guard blocked URL %s: %s", _safe_log_url(config.url), exc)
-        return HttpStepResult(
-            status_code=0, headers={}, body="", failed=True, error=str(exc)
-        )
+        return HttpStepResult(status_code=0, headers={}, body="", failed=True, error=str(exc))
 
-    # --- Output substitution (after SSRF validation of original URL) ---
+    # --- Output substitution ---
     try:
         config = _apply_substitutions(config, outputs, original_scheme, original_host)
     except ValueError as exc:
@@ -464,23 +502,15 @@ def execute_http_step(
             status_code=0, headers={}, body="", failed=True, error=f"Substitution error: {exc}"
         )
 
-    # --- After substitution, re-validate the final URL ---
+    # --- Re-validate after substitution ---
     try:
         _, _, resolved_ip = _validate_url_ssrf(config.url)
     except SsrfError as exc:
-        logger.warning(
-            "SSRF guard blocked substituted URL %s: %s", _safe_log_url(config.url), exc
-        )
-        return HttpStepResult(
-            status_code=0, headers={}, body="", failed=True, error=str(exc)
-        )
+        logger.warning("SSRF guard blocked substituted URL %s: %s", _safe_log_url(config.url), exc)
+        return HttpStepResult(status_code=0, headers={}, body="", failed=True, error=str(exc))
 
-    can_retry = (
-        config.retry_on_5xx
-        and config.method in _IDEMPOTENT_METHODS
-    )
+    can_retry = config.retry_on_5xx and config.method in _IDEMPOTENT_METHODS
 
-    # Track current URL, method, body, and resolved_ip across redirects.
     current_url = config.url
     current_method = config.method
     current_body: str | None = config.body
@@ -492,7 +522,6 @@ def execute_http_step(
     attempt = 0
 
     while True:
-        # Build a per-attempt config from current state.
         attempt_config = config.model_copy(update={
             "url": current_url,
             "method": current_method,
@@ -502,13 +531,11 @@ def execute_http_step(
 
         logger.info(
             "HTTP step attempt=%d method=%s url=%s",
-            attempt + 1,
-            current_method,
-            _safe_log_url(current_url),
+            attempt + 1, current_method, _safe_log_url(current_url),
         )
 
         try:
-            response = _execute_single_request(
+            resp = _execute_single_request(
                 config=attempt_config,
                 resolved_ip=current_resolved_ip,
                 deadline=overall_deadline,
@@ -516,9 +543,7 @@ def execute_http_step(
         except httpx.TimeoutException as exc:
             if can_retry and attempt < _MAX_RETRIES:
                 delay = _RETRY_BACKOFF[attempt]
-                logger.warning(
-                    "HTTP step timeout on attempt %d, retrying in %.1fs", attempt + 1, delay
-                )
+                logger.warning("HTTP step timeout attempt %d, retrying in %.1fs", attempt + 1, delay)
                 time.sleep(delay)
                 attempt += 1
                 continue
@@ -530,7 +555,7 @@ def execute_http_step(
             if can_retry and attempt < _MAX_RETRIES:
                 delay = _RETRY_BACKOFF[attempt]
                 logger.warning(
-                    "HTTP step network error on attempt %d, retrying in %.1fs: %s",
+                    "HTTP step network error attempt %d, retrying in %.1fs: %s",
                     attempt + 1, delay, exc,
                 )
                 time.sleep(delay)
@@ -541,9 +566,9 @@ def execute_http_step(
                 error=f"Network error after {attempt + 1} attempt(s): {exc}",
             )
 
-        status_code = response.status_code
+        status_code = resp.status_code
 
-        # --- Redirect handling ---
+        # --- Redirect ---
         if status_code in (301, 302, 303, 307, 308):
             if redirect_count >= MAX_REDIRECTS:
                 return HttpStepResult(
@@ -551,43 +576,35 @@ def execute_http_step(
                     error=f"Too many redirects (>{MAX_REDIRECTS})",
                 )
 
-            location = response.headers.get("location", "")
+            location = resp.get_location()
             if not location:
                 return HttpStepResult(
                     status_code=status_code, headers={}, body="", failed=True,
                     error="Redirect with no Location header",
                 )
 
-            # Resolve relative redirects.
             new_url = urllib.parse.urljoin(current_url, location)
 
-            # SSRF-check the redirect target.
             try:
                 new_scheme, new_host, new_resolved_ip = _validate_url_ssrf(new_url)
             except SsrfError as exc:
-                logger.warning(
-                    "SSRF guard blocked redirect to %s: %s", _safe_log_url(new_url), exc
-                )
+                logger.warning("SSRF guard blocked redirect to %s: %s", _safe_log_url(new_url), exc)
                 return HttpStepResult(
                     status_code=status_code, headers={}, body="", failed=True,
                     error=f"Redirect target blocked by SSRF guard: {exc}",
                 )
 
-            # Cross-origin redirect: drop user-supplied headers and body.
             original_origin = f"{original_scheme}://{original_host}"
             new_origin = f"{new_scheme}://{new_host}"
             if new_origin != original_origin:
                 logger.info(
-                    "Cross-origin redirect from %s to %s — dropping headers and body",
+                    "Cross-origin redirect %s → %s — dropping all headers and body",
                     original_origin, new_origin,
                 )
                 current_headers = {}
                 current_body = None
 
-            # 303 always becomes GET with no body.
-            if status_code == 303 or (
-                status_code in (301, 302) and current_method == "POST"
-            ):
+            if status_code == 303 or (status_code in (301, 302) and current_method == "POST"):
                 current_method = "GET"
                 current_body = None
 
@@ -595,43 +612,33 @@ def execute_http_step(
             current_resolved_ip = new_resolved_ip
             current_host = new_host
             redirect_count += 1
-            # Reset retry counter on redirect — it's a new request.
             attempt = 0
             continue
 
-        # --- 5xx retry (idempotent methods only) ---
+        # --- 5xx retry ---
         if status_code >= 500 and can_retry and attempt < _MAX_RETRIES:
             delay = _RETRY_BACKOFF[attempt]
             logger.warning(
-                "HTTP step got %d on attempt %d, retrying in %.1fs",
-                status_code, attempt + 1, delay,
+                "HTTP step got %d attempt %d, retrying in %.1fs", status_code, attempt + 1, delay
             )
             time.sleep(delay)
             attempt += 1
             continue
 
-        # --- Read body ---
-        body, truncated = _read_response_body(response)
-
-        # --- Build output headers (strip Set-Cookie, redact secrets) ---
-        out_headers = _strip_sensitive_response_headers(response.headers)
-
         failed = status_code in STEP_FAIL_STATUS_CODES
 
         if failed:
-            logger.warning(
-                "HTTP step failed: status=%d url=%s", status_code, _safe_log_url(current_url)
-            )
+            logger.warning("HTTP step failed: status=%d url=%s", status_code, _safe_log_url(current_url))
         else:
             logger.info(
                 "HTTP step succeeded: status=%d size=%d url=%s",
-                status_code, len(body), _safe_log_url(current_url),
+                status_code, len(resp.body), _safe_log_url(current_url),
             )
 
         return HttpStepResult(
             status_code=status_code,
-            headers=out_headers,
-            body=body,
-            truncated=truncated,
+            headers=resp.out_headers,
+            body=resp.body,
+            truncated=resp.truncated,
             failed=failed,
         )

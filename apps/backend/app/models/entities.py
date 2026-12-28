@@ -21,6 +21,17 @@ class LogStatusEnum(str, enum.Enum):
     FAILED = "FAILED"
 
 
+class StepStatusEnum(str, enum.Enum):
+    PENDING = "PENDING"
+    RUNNING = "RUNNING"
+    SUCCESS = "SUCCESS"
+    FAILED = "FAILED"
+    # Sent but no confirmation received — non-idempotent step (POST/PATCH)
+    # that may have executed on the remote side.  Requires human review
+    # before any retry attempt.
+    NEEDS_REVIEW = "NEEDS_REVIEW"
+
+
 class PlanEnum(str, enum.Enum):
     FREE = "FREE"
     PRO = "PRO"
@@ -95,6 +106,42 @@ class LogEntry(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
     workflow: Mapped[Workflow] = relationship(back_populates="logs")
+    step_logs: Mapped[list["StepLog"]] = relationship(back_populates="log_entry", cascade="all,delete", order_by="StepLog.step_index")
+
+
+class StepLog(Base):
+    """Per-step execution record for a LogEntry.
+
+    Written before a step starts (status=RUNNING) and updated when it
+    completes (SUCCESS, FAILED, or NEEDS_REVIEW).  The worker reads these
+    rows on startup to skip already-completed steps, ensuring a Celery
+    redelivery or crash-restart does not re-run work that already succeeded.
+
+    NEEDS_REVIEW is set for non-idempotent steps (POST/PATCH) where the
+    request was sent but completion was not confirmed.  These must not be
+    automatically retried.
+    """
+    __tablename__ = "step_logs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    log_entry_id: Mapped[str] = mapped_column(
+        ForeignKey("logs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    step_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    step_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    step_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    # For HTTP steps: GET/POST/etc.  Null for AI steps.
+    http_method: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    status: Mapped[StepStatusEnum] = mapped_column(
+        Enum(StepStatusEnum), nullable=False, default=StepStatusEnum.PENDING, index=True
+    )
+    # JSON blob of the step's output — safe to store (no secrets in outputs).
+    output: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    log_entry: Mapped[LogEntry] = relationship(back_populates="step_logs")
 
 
 class ApiKey(Base):

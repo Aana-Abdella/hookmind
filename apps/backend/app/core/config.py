@@ -70,6 +70,10 @@ class Settings(BaseSettings):
     # Startup will crash with a clear message if it is blank or the well-known
     # placeholder, preventing a silently insecure bootstrap account.
     admin_seed_password: str = Field(alias="ADMIN_SEED_PASSWORD")
+    # Encryption key for secret HTTP step header values stored at rest.
+    # Required in non-test environments; header_crypto falls back to a fixed
+    # test key when ENV=test so unit tests run without configuration.
+    header_encryption_key: str = Field(default="", alias="HEADER_ENCRYPTION_KEY")
 
     @field_validator("cors_origins", mode="before")
     @classmethod
@@ -110,6 +114,11 @@ class Settings(BaseSettings):
             raise ValueError(
                 "ADMIN_SEED_PASSWORD is blank or a well-known default. "
                 "Set a strong unique password before starting the server."
+            )
+        if not self.header_encryption_key:
+            raise ValueError(
+                "HEADER_ENCRYPTION_KEY is not set. "
+                "Set it to a strong random value (e.g. openssl rand -base64 32)."
             )
         return self
 
