@@ -202,10 +202,11 @@ cd apps/frontend && npm run type-check && npm run lint
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| `api` exits immediately | Missing `JWT_SECRET` or `JWT_REFRESH_SECRET` in `.env` | Set them and restart |
+| `api` exits immediately | Missing or weak `JWT_SECRET` / `JWT_REFRESH_SECRET` | Set strong random values in `.env` (see Step 1) |
 | `frontend` stays unhealthy | `api` health check hasn't passed yet | Wait 30 s, then check `docker compose ps` |
 | Worker processes nothing | Redis connection refused | Check `docker compose logs redis` |
 | OpenAI errors in worker logs | Invalid or missing key | Add `OPENAI_API_KEY` to `.env`, or leave blank for local fallback |
+| Nginx won't start / port conflict | Port 80 already in use | Set `NGINX_HTTP_PORT=8080` (or any free port) in `.env` |
 
 ---
 
@@ -217,3 +218,4 @@ cd apps/frontend && npm run type-check && npm run lint
 | API | http://localhost:4000 |
 | Health | http://localhost:4000/health |
 | API health (ready check) | http://localhost:4000/api/health/ready |
+| Nginx proxy | http://localhost:8080 (set `NGINX_HTTP_PORT=80` in `.env` to use port 80) |
