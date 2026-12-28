@@ -19,6 +19,7 @@ def _make_settings(**overrides):
         "REDIS_URL": "redis://localhost:6379",
         "JWT_SECRET": "a-strong-secret-that-is-definitely-32-chars-long",
         "JWT_REFRESH_SECRET": "another-strong-secret-that-is-32-chars-long!!!",
+        "ADMIN_SEED_PASSWORD": "StrongAdminPass!99",
         "ENV": "production",
     }
     base.update(overrides)
@@ -89,6 +90,45 @@ def test_accepts_weak_secrets_in_test_env():
         REDIS_URL="redis://localhost:6379",
         JWT_SECRET="test-secret-key-12345678901234567890",
         JWT_REFRESH_SECRET="test-refresh-secret-123456789012345",
+        ADMIN_SEED_PASSWORD="Admin@12345",
+        ENV="test",
+    )
+    assert s.env == "test"
+
+
+# ---------------------------------------------------------------------------
+# ADMIN_SEED_PASSWORD guards
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("bad_password", [
+    "",
+    "Admin@12345",
+    "admin",
+    "password",
+    "changeme",
+    "admin123",
+    "admin@12345",
+])
+def test_rejects_weak_admin_seed_password_in_production(bad_password):
+    with pytest.raises(ValidationError, match="ADMIN_SEED_PASSWORD"):
+        _make_settings(ADMIN_SEED_PASSWORD=bad_password)
+
+
+def test_accepts_strong_admin_seed_password():
+    s = _make_settings(ADMIN_SEED_PASSWORD="V3ryStr0ng!AdminPwd#2026")
+    assert s.admin_seed_password == "V3ryStr0ng!AdminPwd#2026"
+
+
+def test_admin_seed_password_allowed_in_test_env():
+    """Weak admin password is allowed in test env, matching JWT behaviour."""
+    from app.core.config import Settings
+
+    s = Settings(
+        DATABASE_URL="sqlite:///./test.db",
+        REDIS_URL="redis://localhost:6379",
+        JWT_SECRET="test-secret-key-12345678901234567890",
+        JWT_REFRESH_SECRET="test-refresh-secret-123456789012345",
+        ADMIN_SEED_PASSWORD="Admin@12345",
         ENV="test",
     )
     assert s.env == "test"

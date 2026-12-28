@@ -23,6 +23,19 @@ _KNOWN_WEAK_SECRETS: frozenset[str] = frozenset(
 
 _MIN_SECRET_LENGTH = 32
 
+# Well-known admin passwords that must never reach production.
+_KNOWN_WEAK_ADMIN_PASSWORDS: frozenset[str] = frozenset(
+    {
+        "",
+        "Admin@12345",
+        "admin",
+        "password",
+        "changeme",
+        "admin123",
+        "admin@12345",
+    }
+)
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", case_sensitive=False)
@@ -53,7 +66,10 @@ class Settings(BaseSettings):
 
     free_plan_limit: int = 100
     admin_seed_email: str = "admin@example.com"
-    admin_seed_password: str = "Admin@12345"
+    # No default: operator must set ADMIN_SEED_PASSWORD explicitly.
+    # Startup will crash with a clear message if it is blank or the well-known
+    # placeholder, preventing a silently insecure bootstrap account.
+    admin_seed_password: str = Field(alias="ADMIN_SEED_PASSWORD")
 
     @field_validator("cors_origins", mode="before")
     @classmethod
@@ -69,7 +85,9 @@ class Settings(BaseSettings):
         """Refuse to start in non-test environments with blank or placeholder secrets.
 
         This prevents silent token forgery that would occur if the app ran
-        with an empty or well-known default signing key.
+        with an empty or well-known default signing key. Also rejects the
+        well-known default admin password to prevent a silently insecure
+        bootstrap account from reaching any shared or production deployment.
         """
         if self.env == "test":
             return self
@@ -88,6 +106,11 @@ class Settings(BaseSettings):
                     f"{name} is too short ({len(value)} chars). "
                     f"Minimum length is {_MIN_SECRET_LENGTH} characters."
                 )
+        if self.admin_seed_password in _KNOWN_WEAK_ADMIN_PASSWORDS:
+            raise ValueError(
+                "ADMIN_SEED_PASSWORD is blank or a well-known default. "
+                "Set a strong unique password before starting the server."
+            )
         return self
 
 

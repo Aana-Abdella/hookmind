@@ -20,6 +20,8 @@ Open `.env` and set at minimum:
 ```env
 JWT_SECRET=<at least 32 random characters>
 JWT_REFRESH_SECRET=<a different 32+ character string>
+ADMIN_SEED_EMAIL=admin@example.com
+ADMIN_SEED_PASSWORD=<a strong unique password for the platform admin account>
 ```
 
 Generate strong values quickly:
@@ -28,6 +30,8 @@ Generate strong values quickly:
 echo "JWT_SECRET=$(openssl rand -base64 48)" >> .env
 echo "JWT_REFRESH_SECRET=$(openssl rand -base64 48)" >> .env
 ```
+
+The server refuses to start if `JWT_SECRET`, `JWT_REFRESH_SECRET`, or `ADMIN_SEED_PASSWORD` are blank or set to well-known defaults. Set all three before first launch.
 
 If you have an OpenAI key, add it too:
 
@@ -203,6 +207,7 @@ cd apps/frontend && npm run type-check && npm run lint
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `api` exits immediately | Missing or weak `JWT_SECRET` / `JWT_REFRESH_SECRET` | Set strong random values in `.env` (see Step 1) |
+| `api` exits immediately | Blank or default `ADMIN_SEED_PASSWORD` | Set a strong unique value in `.env` (see Step 1) |
 | `frontend` stays unhealthy | `api` health check hasn't passed yet | Wait 30 s, then check `docker compose ps` |
 | Worker processes nothing | Redis connection refused | Check `docker compose logs redis` |
 | OpenAI errors in worker logs | Invalid or missing key | Add `OPENAI_API_KEY` to `.env`, or leave blank for local fallback |
