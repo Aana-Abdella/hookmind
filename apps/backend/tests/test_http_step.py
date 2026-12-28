@@ -28,6 +28,8 @@ Coverage
 22. NEEDS_REVIEW: non-idempotent step left RUNNING (crash) → NEEDS_REVIEW on retry.
 23. Slow response: overall deadline fires during streaming read.
 """
+
+from app.models.entities import StepStatusEnum
 from __future__ import annotations
 
 import socket
