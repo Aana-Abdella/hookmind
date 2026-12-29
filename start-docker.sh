@@ -1,27 +1,25 @@
 #!/bin/bash
-
+# start-docker.sh — build and start all services with Docker Compose
 set -e
+
+REPO_ROOT="$(cd "$(dirname "$0")" && pwd)"
+COMPOSE_FILE="$REPO_ROOT/infra/docker/docker-compose.yml"
 
 echo "Starting FlowForge with Docker..."
 
-if [ ! -f ".env" ]; then
-  cp .env.example .env
+if [ ! -f "$REPO_ROOT/.env" ]; then
+  cp "$REPO_ROOT/.env.example" "$REPO_ROOT/.env"
+  echo "Created .env from .env.example."
+  echo "IMPORTANT: Edit .env and set JWT_SECRET and JWT_REFRESH_SECRET before exposing to the network."
 fi
 
-if [ ! -f "backend-fastapi/.env" ]; then
-  cp backend-fastapi/.env.example backend-fastapi/.env
-fi
-
-if [ ! -f "frontend/.env" ]; then
-  cp frontend/.env.example frontend/.env
-fi
-
-docker-compose up -d --build
+docker compose -f "$COMPOSE_FILE" up -d --build
 
 echo ""
-echo "FlowForge is running"
+echo "FlowForge is running."
 echo "Frontend: http://localhost:3000"
-echo "API: http://localhost:4000"
-echo "API Health: http://localhost:4000/api/health"
+echo "API:      http://localhost:4000"
+echo "Health:   http://localhost:4000/health"
 echo ""
-echo "Stop with: docker-compose down"
+echo "Stop with:  docker compose -f infra/docker/docker-compose.yml down"
+echo "Logs with:  docker compose -f infra/docker/docker-compose.yml logs -f"

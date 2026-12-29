@@ -9,10 +9,15 @@ RUN npm install --production && npm cache clean --force
 # Stage 2: Build
 FROM node:18-alpine AS build
 WORKDIR /app
+ARG NEXT_PUBLIC_API_URL=http://localhost:4000
+ARG NEXT_PUBLIC_APP_URL=http://localhost:3000
+ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
+ENV NEXT_PUBLIC_APP_URL=$NEXT_PUBLIC_APP_URL
 COPY package*.json ./
 RUN npm install
 COPY . .
 RUN npm run build
+RUN mkdir -p public
 
 # Stage 3: Production
 FROM node:18-alpine AS production

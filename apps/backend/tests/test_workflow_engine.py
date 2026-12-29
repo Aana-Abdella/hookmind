@@ -17,7 +17,10 @@ def test_engine_runs_ai_steps_in_order(monkeypatch):
         ],
     }
 
-    result = _run_definition(definition, "input")
+    result_text, step_outputs = _run_definition(definition, "input")
 
     assert calls == ["input", "summary(input)"]
-    assert result == "summary(summary(input))"
+    assert result_text == "summary(summary(input))"
+    # Each step's output is recorded.
+    assert step_outputs["one"]["text"] == "summary(input)"
+    assert step_outputs["two"]["text"] == "summary(summary(input))"

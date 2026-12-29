@@ -187,15 +187,30 @@ class AuthService:
         self.db.commit()
 
     def issue_admin_bootstrap(self) -> None:
-        email = self.settings.admin_seed_email
-        existing = self.db.query(User).filter(User.email == email).first()
-        if existing:
-            return
+        """Create the platform-admin tenant and admin user on first startup.
 
-        tenant = Tenant(name="Platform Admin", slug="platform-admin")
-        self.db.add(tenant)
-        self.db.flush()
-        self.db.add(UsageSummary(tenant_id=tenant.id))
+        Safe to call on every startup: each resource is only inserted when it
+        does not already exist, so repeated calls are idempotent.
+        """
+        email = self.settings.admin_seed_email
+
+        # Reuse the tenant if it was already created (e.g. from a previous
+        # startup where the user insert failed, or the user row was deleted).
+        tenant = self.db.query(Tenant).filter(Tenant.slug == "platform-admin").first()
+        if tenant is None:
+            tenant = Tenant(name="Platform Admin", slug="platform-admin")
+            self.db.add(tenant)
+            self.db.flush()
+
+        # Ensure a UsageSummary row exists for this tenant.
+        if not self.db.query(UsageSummary).filter(UsageSummary.tenant_id == tenant.id).first():
+            self.db.add(UsageSummary(tenant_id=tenant.id))
+            self.db.flush()
+
+        # Only insert the admin user when it is genuinely absent.
+        if self.db.query(User).filter(User.email == email).first():
+            self.db.commit()
+            return
 
         admin = User(
             tenant_id=tenant.id,
@@ -203,7 +218,7 @@ class AuthService:
             password_hash=get_password_hash(self.settings.admin_seed_password),
             first_name="Platform",
             last_name="Admin",
-            role=RoleEnum.ADMIN,
+            role=RoleEnum.ADMIN,  # hardcoded — never set via the public API
         )
         self.db.add(admin)
         self.db.commit()

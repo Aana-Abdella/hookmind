@@ -82,6 +82,7 @@ def retry_execution(
 ):
     _ = organizationId
 
+    # Fetch the execution, scoped to the caller's tenant for non-admins.
     query = db.query(LogEntry).filter(LogEntry.id == execution_id)
     if current_user.role != "ADMIN":
         query = query.filter(LogEntry.tenant_id == current_user.tenant_id)
@@ -89,9 +90,18 @@ def retry_execution(
     if not log:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Execution not found")
 
-    workflow = db.query(Workflow).filter(Workflow.id == log.workflow_id).first()
+    # Always verify the workflow belongs to the same tenant as the execution.
+    # This closes the latent cross-tenant path that would open if log.tenant_id
+    # ever diverged from workflow.tenant_id (migration bug, future code path,
+    # or crafted DB state). Platform ADMIN users are platform-wide by design;
+    # this check still ensures referential integrity even for them.
+    workflow = (
+        db.query(Workflow)
+        .filter(Workflow.id == log.workflow_id, Workflow.tenant_id == log.tenant_id)
+        .first()
+    )
     if not workflow:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Execution not found")
 
     log.status = LogStatusEnum.PENDING
     log.error_message = None

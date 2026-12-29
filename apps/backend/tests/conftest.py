@@ -15,6 +15,8 @@ os.environ.setdefault("JWT_REFRESH_SECRET", "test-refresh-secret-123456789012345
 os.environ.setdefault("CORS_ORIGINS", "http://localhost:3000")
 os.environ.setdefault("OPENAI_API_KEY", "")
 os.environ.setdefault("BACKEND_PUBLIC_URL", "http://localhost:4000")
+os.environ.setdefault("ADMIN_SEED_PASSWORD", "Admin@12345")
+os.environ.setdefault("HEADER_ENCRYPTION_KEY", "test-header-encryption-key-00001")
 
 from app.db.base import Base
 from app.db.session import get_db
@@ -35,6 +37,22 @@ def reset_db() -> Generator[None, None, None]:
     Base.metadata.create_all(bind=engine)
     yield
     Base.metadata.drop_all(bind=engine)
+
+
+@pytest.fixture(autouse=True)
+def reset_rate_limiter() -> Generator[None, None, None]:
+    """Clear the in-memory rate-limit counters between tests.
+
+    slowapi uses a MemoryStorage backend by default. All tests share one
+    process, so without this reset, later tests hit the per-minute cap that
+    was accumulated by earlier tests and receive 429 instead of 200/401.
+    """
+    from app.core.rate_limit import limiter
+
+    storage = getattr(limiter, "_storage", None)
+    if storage is not None:
+        storage.reset()
+    yield
 
 
 @pytest.fixture

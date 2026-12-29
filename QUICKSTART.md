@@ -1,330 +1,226 @@
-# FlowForge Quick Start Guide
+# FlowForge Quick Start
 
-Get FlowForge up and running in 5 minutes!
+Get the full stack running from a fresh clone in about five minutes.
 
 ## Prerequisites
 
-- Docker & Docker Compose installed
-- OpenAI API key ([Get one here](https://platform.openai.com/api-keys))
+- Docker and Docker Compose (v2)
+- An OpenAI API key is **optional** — the app falls back to a local summarizer if you skip it.
 
-## Step 1: Clone & Configure
+---
+
+## Step 1 — Configure environment
 
 ```bash
-# Clone repository
-git clone <repository-url>
-cd flowforge
-
-# Copy environment files
 cp .env.example .env
-cp backend/.env.example backend/.env
-cp frontend/.env.example frontend/.env
 ```
 
-## Step 2: Set Environment Variables
-
-Edit `.env` and add your OpenAI API key:
+Open `.env` and set at minimum:
 
 ```env
-OPENAI_API_KEY=sk-your-actual-openai-api-key-here
-JWT_SECRET=$(openssl rand -base64 64)
-JWT_REFRESH_SECRET=$(openssl rand -base64 64)
+JWT_SECRET=<at least 32 random characters>
+JWT_REFRESH_SECRET=<a different 32+ character string>
+ADMIN_SEED_EMAIL=admin@example.com
+ADMIN_SEED_PASSWORD=<a strong unique password for the platform admin account>
 ```
 
-## Step 3: Start Services
+Generate strong values quickly:
 
 ```bash
-# Start all services with Docker Compose
-docker-compose up -d
-
-# Wait for services to be healthy (30-60 seconds)
-docker-compose ps
-
-# Run database migrations
-docker-compose exec api npx prisma migrate deploy
+echo "JWT_SECRET=$(openssl rand -base64 48)" >> .env
+echo "JWT_REFRESH_SECRET=$(openssl rand -base64 48)" >> .env
 ```
 
-## Step 4: Access Application
+The server refuses to start if `JWT_SECRET`, `JWT_REFRESH_SECRET`, or `ADMIN_SEED_PASSWORD` are blank or set to well-known defaults. Set all three before first launch.
 
-- **Frontend**: http://localhost:3000
-- **API**: http://localhost:4000
-- **Health Check**: http://localhost:4000/api/health
+If you have an OpenAI key, add it too:
 
-## Step 5: Create Your First Workflow
+```env
+OPENAI_API_KEY=sk-...
+```
 
-### 1. Register an Account
+---
+
+## Step 2 — Start all services
 
 ```bash
-curl -X POST http://localhost:4000/api/auth/register \
+docker compose -f infra/docker/docker-compose.yml up --build -d
+```
+
+The first build takes 2–4 minutes. Afterwards, check that everything is healthy:
+
+```bash
+docker compose -f infra/docker/docker-compose.yml ps
+```
+
+All five services (`postgres`, `redis`, `api`, `worker`, `frontend`) should show **running**. The `api` service has a health check; wait for it to pass before the `frontend` starts.
+
+---
+
+## Step 3 — Verify
+
+```bash
+curl http://localhost:4000/health
+# → {"success":true,"data":{"status":"ok",...}}
+
+curl http://localhost:3000
+# → HTML from the Next.js dashboard
+```
+
+---
+
+## Step 4 — Run your first workflow
+
+### Register an account
+
+```bash
+curl -s -X POST http://localhost:4000/api/auth/register \
   -H "Content-Type: application/json" \
   -d '{
-    "email": "admin@example.com",
-    "password": "SecurePass123!",
-    "firstName": "Admin",
-    "lastName": "User"
-  }'
+    "email": "you@example.com",
+    "password": "Strong@1234",
+    "firstName": "Your",
+    "lastName": "Name"
+  }' | jq .
 ```
 
 Save the `accessToken` from the response.
 
-### 2. Create a Workflow
+### Create a workflow
 
 ```bash
-curl -X POST http://localhost:4000/api/workflows \
+ACCESS_TOKEN="<paste your token here>"
+
+curl -s -X POST http://localhost:4000/api/workflows \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
-  -d '{
-    "name": "Content Summarizer",
-    "description": "Summarizes incoming content using AI",
-    "organizationId": "YOUR_ORG_ID",
-    "trigger": {
-      "type": "webhook",
-      "config": {}
-    },
-    "actions": [
-      {
-        "type": "ai",
-        "config": {
-          "operation": "summarize",
-          "maxLength": 200
-        }
-      }
-    ]
-  }'
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -d '{"name": "AI Summarizer"}' | jq .
 ```
 
-Save the `webhookToken` from the response.
+The response includes a `webhookKey`. Save it.
 
-### 3. Trigger the Workflow
+### Trigger the workflow
 
 ```bash
-curl -X POST http://localhost:4000/api/workflows/webhook/YOUR_WEBHOOK_TOKEN \
+WEBHOOK_KEY="<paste your webhookKey here>"
+
+curl -s -X POST "http://localhost:4000/api/webhook/$WEBHOOK_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "content": "Artificial intelligence is transforming how we build software. Modern AI systems can understand context, generate code, and even help with complex problem-solving. The integration of AI into development workflows is becoming increasingly common, with tools that assist in everything from code completion to automated testing. This represents a fundamental shift in how software is created and maintained."
-  }'
+    "text": "Artificial intelligence is transforming software development. Modern AI systems understand context, generate code, and assist with complex problem-solving. Integration of AI into developer workflows is accelerating, with tools that handle everything from code completion to automated testing."
+  }' | jq .
 ```
 
-### 4. Check Execution Results
+The response shows `"status": "PENDING"` and a `jobId`. The Celery worker processes it in the background.
+
+### Check the result
 
 ```bash
-curl -X GET http://localhost:4000/api/workflows/YOUR_WORKFLOW_ID/executions \
-  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+JOB_ID="<paste jobId here>"
+
+curl -s "http://localhost:4000/api/executions/$JOB_ID" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" | jq '.data.outputText'
 ```
 
-## Common Commands
-
-### View Logs
-
-```bash
-# All services
-docker-compose logs -f
-
-# Specific service
-docker-compose logs -f api
-docker-compose logs -f worker
-docker-compose logs -f frontend
-```
-
-### Restart Services
-
-```bash
-# All services
-docker-compose restart
-
-# Specific service
-docker-compose restart api
-```
-
-### Stop Services
-
-```bash
-docker-compose down
-```
-
-### Database Management
-
-```bash
-# Access database
-docker-compose exec postgres psql -U flowforge
-
-# Run migrations
-docker-compose exec api npx prisma migrate deploy
-
-# Open Prisma Studio
-docker-compose exec api npx prisma studio
-```
-
-## Example Workflows
-
-### 1. AI Content Summarizer
-
-```json
-{
-  "name": "Content Summarizer",
-  "trigger": { "type": "webhook", "config": {} },
-  "actions": [
-    {
-      "type": "ai",
-      "config": {
-        "operation": "summarize",
-        "maxLength": 150
-      }
-    }
-  ]
-}
-```
-
-### 2. Data Extractor + HTTP Post
-
-```json
-{
-  "name": "Lead Capture",
-  "trigger": { "type": "webhook", "config": {} },
-  "actions": [
-    {
-      "type": "ai",
-      "config": {
-        "operation": "extract",
-        "schema": {
-          "name": "Contact name",
-          "email": "Email address",
-          "company": "Company name"
-        }
-      }
-    },
-    {
-      "type": "http",
-      "config": {
-        "method": "POST",
-        "url": "https://your-crm.com/api/leads",
-        "headers": {
-          "Authorization": "Bearer YOUR_TOKEN"
-        }
-      }
-    }
-  ]
-}
-```
-
-### 3. Content Transformer
-
-```json
-{
-  "name": "Professional Rewriter",
-  "trigger": { "type": "webhook", "config": {} },
-  "actions": [
-    {
-      "type": "ai",
-      "config": {
-        "operation": "transform",
-        "instruction": "Rewrite this text in a professional business tone"
-      }
-    }
-  ]
-}
-```
-
-## Troubleshooting
-
-### Services Won't Start
-
-```bash
-# Check Docker is running
-docker ps
-
-# Check logs for errors
-docker-compose logs
-
-# Rebuild containers
-docker-compose build --no-cache
-docker-compose up -d
-```
-
-### Database Connection Error
-
-```bash
-# Check PostgreSQL is running
-docker-compose ps postgres
-
-# Restart database
-docker-compose restart postgres
-
-# Check connection
-docker-compose exec postgres psql -U flowforge -c "SELECT 1"
-```
-
-### Worker Not Processing Jobs
-
-```bash
-# Check worker logs
-docker-compose logs worker
-
-# Restart worker
-docker-compose restart worker
-
-# Check Redis
-docker-compose exec redis redis-cli ping
-```
-
-### OpenAI API Errors
-
-- Verify your API key is correct
-- Check you have credits in your OpenAI account
-- Review rate limits on your OpenAI plan
-
-## Next Steps
-
-1. **Explore the Dashboard**: Visit http://localhost:3000 and log in
-2. **Read Documentation**: Check out `docs/WORKFLOW_SCHEMA.md`
-3. **Review Architecture**: See `ARCHITECTURE.md` for system design
-4. **Deploy to Production**: Follow `docs/DEPLOYMENT.md`
-
-## Development Mode
-
-For local development without Docker:
-
-```bash
-# Start infrastructure
-docker-compose up -d postgres redis
-
-# Backend
-cd backend
-npm install
-npx prisma migrate dev
-npm run dev          # Terminal 1
-npm run worker       # Terminal 2
-
-# Frontend
-cd frontend
-npm install
-npm run dev          # Terminal 3
-```
-
-## Useful Links
-
-- **API Documentation**: http://localhost:4000/api/health
-- **Prisma Studio**: Run `docker-compose exec api npx prisma studio`
-- **Logs Directory**: `backend/logs/`
-
-## Support
-
-- **Issues**: [GitHub Issues](repository-url/issues)
-- **Documentation**: See `docs/` directory
-- **Email**: support@flowforge.com
-
-## Security Notes
-
-⚠️ **Important for Production:**
-
-1. Change default JWT secrets
-2. Use strong passwords
-3. Enable HTTPS
-4. Configure firewall
-5. Set up monitoring
-6. Regular backups
-
-See `docs/DEPLOYMENT.md` for complete production setup.
+You should see a bulleted summary.
 
 ---
 
-**Congratulations!** 🎉 You now have FlowForge running locally. Start building intelligent automation workflows!
+## Common commands
+
+```bash
+# Stream all logs
+docker compose -f infra/docker/docker-compose.yml logs -f
+
+# Stream one service
+docker compose -f infra/docker/docker-compose.yml logs -f worker
+
+# Stop everything
+docker compose -f infra/docker/docker-compose.yml down
+
+# Stop and delete database volumes (destructive)
+docker compose -f infra/docker/docker-compose.yml down -v
+```
+
+Or use the Makefile shortcuts:
+
+```bash
+make docker-up      # build + start
+make docker-down    # stop
+make logs           # stream all logs
+make logs-worker    # stream worker logs
+make health         # ping health endpoints
+```
+
+---
+
+## Local development (without Docker for the app)
+
+Start only the infrastructure:
+
+```bash
+make dev-infra
+# PostgreSQL on localhost:5433, Redis on localhost:6381
+```
+
+Backend:
+
+```bash
+cd apps/backend
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+
+# Minimal env for local dev (or copy apps/backend/.env.example → apps/backend/.env)
+export DATABASE_URL="postgresql+psycopg://flowforge:flowforge_password@localhost:5433/flowforge"
+export REDIS_URL="redis://localhost:6381"
+export JWT_SECRET="dev-only-secret"
+export JWT_REFRESH_SECRET="dev-only-refresh-secret"
+
+uvicorn app.main:app --reload --host 127.0.0.1 --port 4000  # terminal 1
+celery -A app.worker.celery_app.celery_app worker --loglevel=info  # terminal 2
+```
+
+Frontend:
+
+```bash
+cd apps/frontend
+npm ci
+npm run dev  # terminal 3  →  http://localhost:3000
+```
+
+---
+
+## Tests
+
+```bash
+# Backend (from apps/backend, with venv active)
+python -m pytest -v
+
+# Frontend checks
+cd apps/frontend && npm run type-check && npm run lint
+```
+
+---
+
+## Troubleshooting
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| `api` exits immediately | Missing or weak `JWT_SECRET` / `JWT_REFRESH_SECRET` | Set strong random values in `.env` (see Step 1) |
+| `api` exits immediately | Blank or default `ADMIN_SEED_PASSWORD` | Set a strong unique value in `.env` (see Step 1) |
+| `frontend` stays unhealthy | `api` health check hasn't passed yet | Wait 30 s, then check `docker compose ps` |
+| Worker processes nothing | Redis connection refused | Check `docker compose logs redis` |
+| OpenAI errors in worker logs | Invalid or missing key | Add `OPENAI_API_KEY` to `.env`, or leave blank for local fallback |
+| Nginx won't start / port conflict | Port 80 already in use | Set `NGINX_HTTP_PORT=8080` (or any free port) in `.env` |
+
+---
+
+## Access points
+
+| Service | URL |
+|---|---|
+| Dashboard | http://localhost:3000 |
+| API | http://localhost:4000 |
+| Health | http://localhost:4000/health |
+| API health (ready check) | http://localhost:4000/api/health/ready |
+| Nginx proxy | http://localhost:8080 (set `NGINX_HTTP_PORT=80` in `.env` to use port 80) |

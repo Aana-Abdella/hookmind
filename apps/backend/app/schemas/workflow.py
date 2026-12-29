@@ -4,6 +4,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from app.services.http_step import HttpStepConfig
+
 
 class WorkflowCreateRequest(BaseModel):
     name: str = Field(min_length=2, max_length=160)
@@ -20,6 +22,18 @@ class WorkflowStep(BaseModel):
     type: Literal["ai", "http"]
     operation: str | None = None
     config: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_step_config(self) -> "WorkflowStep":
+        if self.type == "http":
+            # Validate the config against HttpStepConfig — raises ValidationError
+            # on bad input, which Pydantic surfaces as a 422 response.
+            HttpStepConfig(**self.config)
+        elif self.type == "ai":
+            operation = self.operation or self.config.get("operation", "summarize")
+            if operation != "summarize":
+                raise ValueError(f"Unsupported AI operation: {operation!r}")
+        return self
 
 
 class WorkflowDefinition(BaseModel):

@@ -20,18 +20,18 @@ class AIService:
             return self._fallback_summary(text)
 
         try:
-            response = self.client.responses.create(
+            response = self.client.chat.completions.create(
                 model=self.model,
-                input=[
+                messages=[
                     {
                         "role": "system",
                         "content": "Summarize the user's text in 2 to 3 concise bullet points.",
                     },
                     {"role": "user", "content": text},
                 ],
-                max_output_tokens=180,
+                max_tokens=180,
             )
-            summary = getattr(response, "output_text", "").strip()
+            summary = (response.choices[0].message.content or "").strip()
             if summary:
                 return summary
         except Exception as exc:
