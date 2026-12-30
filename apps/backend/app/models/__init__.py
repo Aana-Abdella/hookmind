@@ -12,6 +12,7 @@ from app.models.entities import (
     TokenBlacklist,
     UsageSummary,
     User,
+    WebhookEvent,
     Workflow,
 )
 
@@ -29,5 +30,6 @@ __all__ = [
     "TokenBlacklist",
     "UsageSummary",
     "User",
+    "WebhookEvent",
     "Workflow",
 ]

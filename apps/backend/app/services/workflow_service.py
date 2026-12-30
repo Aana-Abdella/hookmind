@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 
+from secrets import token_urlsafe
+
 from fastapi import HTTPException, status
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
@@ -7,6 +9,8 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.models import LogEntry, LogStatusEnum, UsageSummary, User, Workflow
 from app.schemas.workflow import WorkflowDefinition
+from app.services.header_crypto import encrypt_header_value
+from app.services.secrets import encrypt_secret_headers, mask_workflow_definition
 from app.services.utils import generate_webhook_key
 
 
@@ -35,22 +39,33 @@ class WorkflowService:
             "webhookUrl": f"{self.settings.backend_public_url}/api/webhook/{workflow.webhook_key}",
             "isActive": workflow.is_active,
             "createdAt": workflow.created_at,
-            "definition": workflow.definition or DEFAULT_DEFINITION,
+            "webhookSecretConfigured": bool(workflow.webhook_secret),
+            "definition": mask_workflow_definition(workflow.definition or DEFAULT_DEFINITION),
         }
 
     def create(self, *, user: User, name: str, definition: WorkflowDefinition | None = None) -> dict:
+        definition_dict = (
+            encrypt_secret_headers(definition.model_dump(mode="json"))
+            if definition
+            else encrypt_secret_headers(DEFAULT_DEFINITION)
+        )
+        plain_secret = token_urlsafe(32)
         workflow = Workflow(
             tenant_id=user.tenant_id,
             user_id=user.id,
             name=name,
             webhook_key=generate_webhook_key(),
+            webhook_secret=encrypt_header_value(plain_secret),
             is_active=True,
-            definition=(definition.model_dump(mode="json") if definition else DEFAULT_DEFINITION),
+            definition=definition_dict,
         )
         self.db.add(workflow)
         self.db.commit()
         self.db.refresh(workflow)
-        return self._build_response(workflow)
+        response = self._build_response(workflow)
+        # Returned exactly once at creation time; never stored in plaintext.
+        response["webhookSecret"] = plain_secret
+        return response
 
     def list(self, *, user: User) -> list[dict]:
         query = self.db.query(Workflow).order_by(desc(Workflow.created_at))
@@ -77,12 +92,25 @@ class WorkflowService:
         if is_active is not None:
             workflow.is_active = is_active
         if definition is not None:
-            workflow.definition = definition.model_dump(mode="json")
+            workflow.definition = encrypt_secret_headers(definition.model_dump(mode="json"))
 
         workflow.updated_at = datetime.now(tz=timezone.utc)
         self.db.commit()
         self.db.refresh(workflow)
         return self._build_response(workflow)
+
+    def rotate_webhook_secret(self, *, user: User, workflow_id: str) -> dict:
+        workflow = self.db.query(Workflow).filter(Workflow.id == workflow_id).first()
+        if not workflow:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found")
+        self._ensure_access(user=user, workflow=workflow)
+
+        plain_secret = token_urlsafe(32)
+        workflow.webhook_secret = encrypt_header_value(plain_secret)
+        workflow.updated_at = datetime.now(tz=timezone.utc)
+        self.db.commit()
+        self.db.refresh(workflow)
+        return {"webhookSecret": plain_secret, "webhookSecretConfigured": True}
 
     def delete(self, *, user: User, workflow_id: str) -> None:
         workflow = self.db.query(Workflow).filter(Workflow.id == workflow_id).first()

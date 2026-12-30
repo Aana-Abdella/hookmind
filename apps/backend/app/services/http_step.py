@@ -26,6 +26,7 @@ import httpx
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.services.header_crypto import decrypt_header_value, is_encrypted, mask_header_value
+from app.services.secrets import is_secret_header
 
 logger = logging.getLogger(__name__)
 
@@ -36,11 +37,6 @@ logger = logging.getLogger(__name__)
 _IDEMPOTENT_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "DELETE", "OPTIONS", "PUT"})
 
 STEP_FAIL_STATUS_CODES: frozenset[int] = frozenset(range(400, 600))
-
-_SECRET_HEADER_PATTERN = re.compile(
-    r"(authorization|cookie|x-api-key|x-auth-token|secret|token|key|auth)",
-    re.IGNORECASE,
-)
 
 MAX_RESPONSE_BYTES: int = 1 * 1024 * 1024  # 1 MB
 
@@ -125,13 +121,9 @@ def _validate_url_ssrf(url: str) -> tuple[str, str, str]:
 # Header utilities
 # ---------------------------------------------------------------------------
 
-def _is_secret_header(name: str) -> bool:
-    return bool(_SECRET_HEADER_PATTERN.search(name))
-
-
 def _redact_headers(headers: dict[str, str]) -> dict[str, str]:
     return {
-        k: "[REDACTED]" if _is_secret_header(k) else v
+        k: "[REDACTED]" if is_secret_header(k) else v
         for k, v in headers.items()
     }
 
@@ -220,7 +212,7 @@ class HttpStepConfig(BaseModel):
     def masked_headers(self) -> dict[str, str]:
         """Return headers safe for API responses — encrypted/secret values masked."""
         return {
-            k: mask_header_value(v) if (is_encrypted(v) or _is_secret_header(k)) else v
+            k: mask_header_value(v) if (is_encrypted(v) or is_secret_header(k)) else v
             for k, v in self.headers.items()
         }
 
@@ -373,7 +365,7 @@ def _strip_sensitive_response_headers(headers: httpx.Headers) -> dict[str, str]:
         lower = name.lower()
         if lower == "set-cookie":
             continue
-        result[name] = "[REDACTED]" if _is_secret_header(name) else value
+        result[name] = "[REDACTED]" if is_secret_header(name) else value
     return result
 
 
