@@ -1,356 +1,664 @@
 'use client';
 
 import Link from 'next/link';
-import { motion, useScroll, useTransform } from 'framer-motion';
-import { useState } from 'react';
-import { ArrowRight, Menu, X, Play, Zap, Shield, Database, BarChart3, Users, Github, Twitter, Mail } from 'lucide-react';
+import { motion, useReducedMotion } from 'framer-motion';
+import { useEffect, useState } from 'react';
+import {
+  ArrowRight,
+  Check,
+  EyeOff,
+  Globe2,
+  Lock,
+  Menu,
+  ServerCog,
+  ShieldCheck,
+  Workflow,
+  X,
+  Zap,
+} from 'lucide-react';
 
 const features = [
-  { icon: Shield, label: 'Secure Authentication', desc: 'JWT + RBAC protection' },
-  { icon: Zap, label: 'Webhook Automation', desc: 'Instant payload processing' },
-  { icon: Play, label: 'AI-Powered Processing', desc: 'Smart summarization' },
-  { icon: Database, label: 'Real-time Logs', desc: 'Full execution history' },
-  { icon: BarChart3, label: 'Analytics Dashboard', desc: 'Usage insights' },
-  { icon: Users, label: 'Team Collaboration', desc: 'Multi-tenant workspaces' },
+  {
+    icon: ShieldCheck,
+    title: 'Signed webhooks',
+    desc: 'Every request is verified with HMAC-SHA256, checked against a timestamp window, and de-duplicated by event ID.',
+  },
+  {
+    icon: Zap,
+    title: 'Multi-step workflows',
+    desc: 'Chain HTTP steps together, pass data between them, and watch each step finish in order.',
+  },
+  {
+    icon: ServerCog,
+    title: 'Built for real traffic',
+    desc: 'A Redis queue and Celery workers keep slow endpoints off the request path, with per-workflow rate and body limits.',
+  },
+  {
+    icon: EyeOff,
+    title: 'Logs that stay clean',
+    desc: 'Step logs record status, duration, and redacted errors. Signing secrets and response bodies never land in your history.',
+  },
+  {
+    icon: Globe2,
+    title: 'Any HTTP endpoint',
+    desc: 'Send a payload from Stripe, GitHub, Shopify, or your own service. FlowForge only needs a URL and a signed request.',
+  },
+  {
+    icon: Lock,
+    title: 'Team-ready access',
+    desc: 'Multi-tenant orgs, role-based permissions, and API keys keep every workspace separate.',
+  },
 ];
 
-const stats = [
-  { value: '10K+', label: 'Workflows Running' },
-  { value: '99.9%', label: 'Uptime SLA' },
-  { value: '1M+', label: 'Events Processed' },
+const securityPoints = [
+  'HMAC-SHA256 signatures and a replay-safe timestamp window',
+  'Event IDs create stable de-duplication across retries',
+  'Signing secrets are encrypted at rest and never logged',
+  'Request bodies are capped before parsing',
+  'Rejected attempts are logged without raw payloads',
+  'Per-workflow rate limits protect endpoints from floods',
 ];
+
+const stack = [
+  { name: 'FastAPI', role: 'Typed API, webhook verification, and workflow validation' },
+  { name: 'PostgreSQL', role: 'Workflows, executions, events, and audit-friendly state' },
+  { name: 'Redis + Celery', role: 'Durable job queues and isolated execution workers' },
+  { name: 'Next.js', role: 'The marketing site and authenticated dashboard' },
+];
+
+const steps = [
+  {
+    title: 'Create a workflow',
+    desc: 'Add the HTTP steps your integration needs and define the data each step receives.',
+  },
+  {
+    title: 'Attach a webhook',
+    desc: 'FlowForge gives the workflow a public endpoint and a signing secret.',
+  },
+  {
+    title: 'Point your service at it',
+    desc: 'Send signed requests. The worker executes the workflow and logs every step.',
+  },
+];
+
+const stagger = {
+  hidden: {},
+  visible: {
+    transition: { staggerChildren: 0.08, delayChildren: 0.05 },
+  },
+};
 
 export default function HomePage() {
   const [mobileOpen, setMobileOpen] = useState(false);
-  const { scrollYProgress } = useScroll();
+  const reduce = useReducedMotion();
 
-  const yHero = useTransform(scrollYProgress, [0, 0.5], [0, -50]);
+  useEffect(() => {
+    if (!mobileOpen) return;
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMobileOpen(false);
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileOpen]);
 
   const containerVariants = {
-    hidden: { opacity: 0 },
+    hidden: {},
     visible: {
-      opacity: 1,
-      transition: {
-        staggerChildren: 0.1,
-        delayChildren: 0.2,
-      },
+      transition: { staggerChildren: 0.08, delayChildren: 0.05 },
     },
   };
 
   const itemVariants = {
-    hidden: { opacity: 0, y: 30 },
-    visible: { 
-      opacity: 1, 
-      y: 0,
-      transition: { duration: 0.6, ease: 'easeOut' },
-    },
-  };
-
-  const buttonVariants = {
-    hover: { 
-      scale: 1.05, 
-      boxShadow: '0 20px 40px rgba(99, 102, 241, 0.4)',
-      transition: { duration: 0.2 },
-    },
-  };
-
-  const featuresVariants = {
-    hidden: { opacity: 0 },
+    hidden: { opacity: 0, y: reduce ? 0 : 20 },
     visible: {
       opacity: 1,
-      transition: {
-        staggerChildren: 0.15,
-      },
+      y: 0,
+      transition: { duration: reduce ? 0 : 0.55, ease: 'easeOut' },
     },
   };
 
+  const animatedProps = reduce
+    ? { initial: false as const, whileInView: undefined }
+    : { initial: 'hidden' as const, whileInView: 'visible' as const };
+
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-slate-50 overflow-x-hidden">
-      {/* Header */}
-      <motion.header 
-        initial={{ y: -100 }}
-        animate={{ y: 0 }}
-        className="sticky top-0 z-50 bg-slate-900/95 backdrop-blur-lg border-b border-slate-700/50 supports-[backdrop-filter:blur(20px)]:bg-slate-900/80"
+    <div className="min-h-screen bg-slate-950 text-slate-50">
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[100] focus:rounded-lg focus:bg-primary-500 focus:px-4 focus:py-2 focus:text-white"
       >
-        <div className="mx-auto flex w-full max-w-6xl items-center justify-between px-6 py-4">
-          <Link href="/" className="text-2xl font-bold bg-gradient-to-r from-primary-400 to-primary-500 bg-clip-text text-transparent">
-            FlowForge
+        Skip to content
+      </a>
+
+      <header className="sticky top-0 z-50 border-b border-slate-800/80 bg-slate-950/85 backdrop-blur-lg">
+        <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-4 px-5 py-4 sm:px-6">
+          <Link href="/" className="text-xl font-semibold tracking-tight sm:text-2xl">
+            Flow<span className="text-primary-400">Forge</span>
           </Link>
-          <nav className="hidden md:flex items-center gap-6">
-            <Link href="/dashboard" className="text-sm font-medium text-slate-300 hover:text-slate-50 transition-colors">
+
+          <nav aria-label="Main" className="hidden items-center gap-6 md:flex">
+            <Link href="/dashboard" className="text-sm font-medium text-slate-300 transition-colors hover:text-white">
               Product
             </Link>
-            <Link href="/documentation" className="text-sm font-medium text-slate-300 hover:text-slate-50 transition-colors">
+            <Link href="/documentation" className="text-sm font-medium text-slate-300 transition-colors hover:text-white">
               Docs
             </Link>
-            <Link href="/pricing" className="text-sm font-medium text-slate-300 hover:text-slate-50 transition-colors">
-              Pricing
+            <Link href="/dashboard/webhooks" className="text-sm font-medium text-slate-300 transition-colors hover:text-white">
+              Webhooks
             </Link>
           </nav>
-          <div className="flex items-center gap-3">
-            <Link href="/login" className="hidden md:inline-flex items-center gap-2 px-6 py-2.5 text-sm font-semibold border border-slate-700/50 hover:border-slate-600 bg-slate-800/50 hover:bg-slate-800 text-slate-200 rounded-lg hover:shadow-lg hover:-translate-y-0.5 backdrop-blur-sm transition-all duration-200 font-medium">
+
+          <div className="hidden items-center gap-3 md:flex">
+            <Link
+              href="/login"
+              className="rounded-lg px-4 py-2.5 text-sm font-medium text-slate-300 transition-colors hover:text-white"
+            >
               Sign in
             </Link>
-            <Link href="/register" className="hidden md:inline-flex items-center gap-2 px-6 py-2.5 text-sm font-semibold bg-gradient-to-r from-primary-500 to-primary-600 hover:from-primary-600 hover:to-primary-700 text-white rounded-lg hover:shadow-xl hover:-translate-y-0.5 transition-all duration-200 font-medium">
-              Start Free
-            </Link>
-            <button
-              className="md:hidden p-2 rounded-lg border border-slate-700 hover:bg-slate-800"
-              onClick={() => setMobileOpen(true)}
+            <Link
+              href="/register"
+              className="inline-flex items-center gap-2 rounded-lg bg-primary-500 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-primary-400"
             >
-              <Menu className="h-5 w-5" />
-            </button>
+              Start free
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </Link>
           </div>
+
+          <button
+            type="button"
+            className="rounded-lg border border-slate-700 p-2 text-slate-300 transition-colors hover:bg-slate-800 md:hidden"
+            aria-expanded={mobileOpen}
+            aria-controls="mobile-menu"
+            aria-label={mobileOpen ? 'Close menu' : 'Open menu'}
+            onClick={() => setMobileOpen((open) => !open)}
+          >
+            {mobileOpen ? <X className="h-5 w-5" aria-hidden="true" /> : <Menu className="h-5 w-5" aria-hidden="true" />}
+          </button>
         </div>
 
-        {/* Mobile Menu */}
-        <motion.div
-          initial={false}
-          animate={{ x: mobileOpen ? 0 : '100%' }}
-          transition={{ type: 'spring', damping: 25 }}
-          className="md:hidden fixed right-0 top-0 h-full w-80 bg-slate-900 border-l border-slate-700 z-50 p-6"
-        >
-          <div className="flex justify-between items-center mb-8">
-            <h2 className="text-xl font-bold">FlowForge</h2>
-            <button onClick={() => setMobileOpen(false)} className="p-1">
-              <X className="h-6 w-6" />
-            </button>
-          </div>
-          <nav className="space-y-4">
-            <Link href="/dashboard" className="block py-2 text-lg hover:text-primary-400" onClick={() => setMobileOpen(false)}>
-              Product
-            </Link>
-            <Link href="/documentation" className="block py-2 text-lg hover:text-primary-400" onClick={() => setMobileOpen(false)}>
-              Docs
-            </Link>
-            <Link href="/login" className="block py-2 text-lg hover:text-primary-400" onClick={() => setMobileOpen(false)}>
-              Sign in
-            </Link>
-            <Link href="/register" className="block py-2 text-lg hover:text-primary-400" onClick={() => setMobileOpen(false)}>
-              Start Free
-            </Link>
-          </nav>
-        </motion.div>
-      </motion.header>
-
-      <motion.main style={{ y: yHero }} className="relative">
-        {/* Hero */}
-        <section className="mx-auto flex w-full max-w-6xl flex-col lg:flex-row items-center gap-12 px-6 py-20 lg:py-32">
-          <motion.div 
-            className="lg:w-1/2 space-y-8"
-            initial="hidden"
-            whileInView="visible"
-            viewport={{ once: true }}
-            variants={containerVariants}
+        {mobileOpen && (
+          <nav
+            id="mobile-menu"
+            aria-label="Mobile"
+            className="border-t border-slate-800 bg-slate-950 px-5 py-4 md:hidden"
           >
-            <motion.div variants={itemVariants}>
-              <span className="inline-block px-4 py-1 bg-primary-500/20 text-primary-400 text-xs font-semibold uppercase tracking-wider rounded-full border border-primary-500/30">
-                Automation + AI
-              </span>
-            </motion.div>
-            <motion.h1 
-              className="text-5xl lg:text-6xl font-bold leading-tight bg-gradient-to-r from-slate-100 to-slate-300 bg-clip-text text-transparent"
-              variants={itemVariants}
-            >
-              AI-Powered <br /> Workflow Automation <br /> for Modern Teams
-            </motion.h1>
-            <motion.p 
-              className="text-xl text-slate-300 max-w-lg leading-relaxed"
-              variants={itemVariants}
-            >
-              Build secure webhook automations, process payloads with intelligent AI, 
-              and gain complete visibility into every execution from your multi-tenant dashboard.
-            </motion.p>
-            <motion.div className="flex flex-wrap gap-4" variants={itemVariants}>
-              <motion.div variants={buttonVariants} whileHover="hover">
-                <Link href="/register" className="inline-flex items-center gap-2 px-8 py-4 text-lg font-semibold bg-gradient-to-r from-primary-500 to-primary-600 hover:from-primary-600 hover:to-primary-700 text-white rounded-xl shadow-xl hover:shadow-2xl hover:-translate-y-1 transition-all duration-200 font-medium">
-                  Start Free <ArrowRight className="h-5 w-5 group-hover:translate-x-1 transition-transform" />
+            <div className="flex flex-col gap-1">
+              {[
+                ['Product', '/dashboard'],
+                ['Webhooks', '/dashboard/webhooks'],
+                ['Docs', '/documentation'],
+                ['Sign in', '/login'],
+                ['Start free', '/register'],
+              ].map(([label, href]) => (
+                <Link
+                  key={String(href)}
+                  href={String(href)}
+                  className="rounded-lg px-3 py-2.5 text-base font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-white"
+                  onClick={() => setMobileOpen(false)}
+                >
+                  {label}
                 </Link>
-              </motion.div>
-              <motion.div variants={buttonVariants} whileHover="hover">
-                <Link href="/login" className="inline-flex items-center gap-2 px-8 py-4 text-lg font-semibold border border-slate-700/50 hover:border-slate-600 bg-slate-800/50 hover:bg-slate-800 text-slate-200 rounded-xl hover:shadow-xl hover:-translate-y-1 backdrop-blur-sm transition-all duration-200 font-medium">
-                  View Demo
-                </Link>
-              </motion.div>
-            </motion.div>
-          </motion.div>
-
-          <motion.div 
-            className="lg:w-1/2 relative"
-            initial={{ opacity: 0, scale: 0.8, rotate: -5 }}
-            whileInView={{ opacity: 1, scale: 1, rotate: 0 }}
-            whileHover={{ scale: 1.02, rotate: 1 }}
-            transition={{ duration: 0.8 }}
-          >
-            <div className="p-8 rounded-2xl relative overflow-hidden shadow-2xl border border-slate-700/50 bg-gradient-to-br from-slate-800 to-slate-900/50 backdrop-blur-xl">
-              <div className="absolute inset-0 bg-gradient-to-r from-primary-500/5 to-blue-500/5 -z-10" />
-              <motion.div 
-                animate={{ 
-                  y: [0, -10, 0], 
-                  rotate: [0, 2, -2, 0],
-                }}
-                transition={{ 
-                  duration: 4, 
-                  repeat: Infinity, 
-                  ease: 'easeInOut' 
-                }}
-                className="font-mono text-sm text-slate-300 space-y-3"
-              >
-                <div>User → API Gateway → Redis Queue</div>
-                <div className="text-primary-400 font-semibold">AI Processing → Database → Webhook</div>
-                <div className="flex gap-2 text-xs">
-                  <span className="px-2 py-1 bg-success/20 text-success rounded-full">✅ Live</span>
-                  <span>Latency: 247ms</span>
-                </div>
-              </motion.div>
+              ))}
             </div>
-          </motion.div>
-        </section>
+          </nav>
+        )}
+      </header>
 
-        {/* Stats */}
-        <section className="mx-auto max-w-6xl px-6 py-20 bg-slate-900/30 rounded-3xl mx-8 -mt-12 relative z-10">
-          <motion.div 
-            className="grid grid-cols-1 md:grid-cols-3 gap-8 text-center"
-            initial="hidden"
-            whileInView="visible"
-            viewport={{ once: true }}
-            variants={featuresVariants}
-          >
-            {stats.map((stat, i) => (
-              <motion.div key={stat.label} variants={itemVariants} className="space-y-2">
-                <div className="text-4xl font-bold bg-gradient-to-r from-primary-400 to-primary-500 bg-clip-text text-transparent">
-                  {stat.value}
-                </div>
-                <div className="text-slate-400">{stat.label}</div>
+      <main id="main">
+        <section className="relative overflow-hidden">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,rgba(99,102,241,0.16),transparent_55%)]"
+          />
+          <div className="relative mx-auto grid w-full max-w-6xl items-center gap-14 px-5 py-20 sm:px-6 lg:grid-cols-2 lg:py-28">
+            <motion.div
+              variants={stagger}
+              initial={reduce ? false : 'hidden'}
+              whileInView={reduce ? undefined : 'visible'}
+              viewport={{ once: true, margin: '-80px' }}
+              className="space-y-8"
+            >
+              <motion.p
+                variants={itemVariants}
+                className="inline-flex items-center gap-2 rounded-full border border-primary-500/30 bg-primary-500/10 px-4 py-1.5 text-xs font-semibold uppercase tracking-wider text-primary-300"
+              >
+                <Zap className="h-4 w-4" aria-hidden="true" />
+                Webhooks + workflows + observability
+              </motion.p>
+
+              <motion.h1
+                variants={itemVariants}
+                className="max-w-2xl text-4xl font-bold leading-tight tracking-tight sm:text-5xl lg:text-6xl"
+              >
+                Turn signed webhooks into <span className="bg-gradient-to-r from-primary-300 to-primary-500 bg-clip-text text-transparent">reliable automations</span>.
+              </motion.h1>
+
+              <motion.p
+                variants={itemVariants}
+                className="max-w-xl text-lg leading-relaxed text-slate-300"
+              >
+                FlowForge receives your events, runs multi-step HTTP workflows, and records exactly what happened —
+                with secrets kept out of your logs and every retry accounted for.
+              </motion.p>
+
+              <motion.div variants={itemVariants} className="flex flex-wrap gap-3">
+                <Link
+                  href="/register"
+                  className="inline-flex items-center gap-2 rounded-lg bg-primary-500 px-6 py-3.5 text-base font-semibold text-white transition-colors hover:bg-primary-400"
+                >
+                  Start free
+                  <ArrowRight className="h-5 w-5" aria-hidden="true" />
+                </Link>
+                <Link
+                  href="/documentation"
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900/60 px-6 py-3.5 text-base font-semibold text-slate-200 transition-colors hover:border-slate-600 hover:bg-slate-800"
+                >
+                  Read the docs
+                </Link>
               </motion.div>
-            ))}
-          </motion.div>
+
+              <motion.ul
+                variants={itemVariants}
+                className="flex flex-wrap gap-x-6 gap-y-3 text-sm text-slate-400"
+              >
+                {['HMAC signatures', 'Event de-duplication', 'Secret-safe logs'].map((item) => (
+                  <li key={item} className="flex items-center gap-2">
+                    <Check className="h-4 w-4 text-success" aria-hidden="true" />
+                    {item}
+                  </li>
+                ))}
+              </motion.ul>
+            </motion.div>
+
+            <motion.div
+              initial={reduce ? false : { opacity: 0, y: 24 }}
+              animate={reduce ? undefined : { opacity: 1, y: 0 }}
+              transition={{ duration: reduce ? 0 : 0.7, ease: 'easeOut' }}
+              className="relative"
+            >
+              <div className="overflow-hidden rounded-2xl border border-slate-700 bg-slate-900/80 shadow-2xl shadow-black/40">
+                <div className="flex items-center gap-2 border-b border-slate-800 px-4 py-3">
+                  <span className="h-2.5 w-2.5 rounded-full bg-error/70" aria-hidden="true" />
+                  <span className="h-2.5 w-2.5 rounded-full bg-warning/70" aria-hidden="true" />
+                  <span className="h-2.5 w-2.5 rounded-full bg-success/70" aria-hidden="true" />
+                  <span className="ml-2 font-mono text-xs text-slate-500">flowforge · webhook run</span>
+                </div>
+
+                <pre className="overflow-x-auto p-5 font-mono text-[13px] leading-6 text-slate-300">
+                  <code>
+                    <span className="text-slate-500">$</span> curl -X POST{' '}
+                    <span className="text-primary-300">https://api.example.com/api/webhook/ord_123</span>{' '}
+                    {'-H'} <span className="text-slate-400">&apos;Content-Type: application/json&apos;</span>{' '}
+                    {'-H'} <span className="text-slate-400">&apos;X-Flowforge-Signature: sha256=…&apos;</span>{' '}
+                    {'-d'} <span className="text-slate-400">&apos;{"{"}&quot;event&quot;:&quot;order.created&quot;{"}"}&apos;</span>
+                    {'\n\n'}
+                    <span className="text-success">✓</span> signature verified
+                    {'\n'}
+                    <span className="text-success">✓</span> event accepted (dedupe key set)
+                    {'\n'}
+                    <span className="text-primary-300">→</span> queued in Redis
+                    {'\n'}
+                    <span className="text-success">✓</span> step 1/2 · <span className="text-slate-400">POST /orders</span> · 201 · 184ms
+                    {'\n'}
+                    <span className="text-success">✓</span> step 2/2 · <span className="text-slate-400">POST /notify</span> · 200 · 92ms
+                    {'\n'}
+                    <span className="text-slate-500">  logs redacted · output bodies not stored</span>
+                  </code>
+                </pre>
+              </div>
+
+              <div
+                aria-hidden="true"
+                className="absolute -right-4 -top-6 hidden h-24 w-24 rounded-full bg-primary-500/20 blur-2xl sm:block"
+              />
+            </motion.div>
+          </div>
         </section>
 
-        {/* Features */}
-        <section className="mx-auto w-full max-w-6xl px-6 py-32">
-          <motion.div 
-            className="text-center mb-20"
-            initial="hidden"
-            whileInView="visible"
-            viewport={{ once: true }}
+        <section aria-labelledby="platform-heading" className="border-y border-slate-800 bg-slate-900/40">
+          <div className="mx-auto w-full max-w-6xl px-5 py-12 sm:px-6">
+            <h2 id="platform-heading" className="sr-only">
+              Platform guarantees
+            </h2>
+            <ul className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+              {securityPoints.slice(0, 3).map((point) => (
+                <li key={point} className="flex items-start gap-3 text-sm text-slate-300">
+                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-success" aria-hidden="true" />
+                  {point}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+
+        <section id="features" aria-labelledby="features-heading" className="mx-auto w-full max-w-6xl px-5 py-20 sm:px-6 lg:py-28">
+          <motion.div
+            variants={stagger}
+            initial={reduce ? false : 'hidden'}
+            whileInView={reduce ? undefined : 'visible'}
+            viewport={{ once: true, margin: '-80px' }}
+            className="mx-auto max-w-2xl text-center"
           >
-            <motion.h2 
+            <motion.p variants={itemVariants} className="text-sm font-semibold uppercase tracking-wider text-primary-400">
+              What it does
+            </motion.p>
+            <motion.h2
+              id="features-heading"
               variants={itemVariants}
-              className="text-4xl lg:text-5xl font-bold bg-gradient-to-r from-slate-100 via-slate-200 to-slate-100 bg-clip-text text-transparent mb-6"
+              className="mt-3 text-3xl font-bold tracking-tight sm:text-4xl lg:text-5xl"
             >
-              Built for Production SaaS
+              A dependable pipeline for event-driven work
             </motion.h2>
-            <motion.p 
-              variants={itemVariants}
-              className="text-xl text-slate-400 max-w-2xl mx-auto"
-            >
-              Everything you need to power your AI automation platform at scale.
+            <motion.p variants={itemVariants} className="mt-4 text-lg text-slate-400">
+              No hidden magic. You define the steps, FlowForge handles delivery, retries at the transport layer, and observability.
             </motion.p>
           </motion.div>
 
-          <motion.div 
-            className="grid md:grid-cols-2 lg:grid-cols-3 gap-8"
-            initial="hidden"
-            whileInView="visible"
-            viewport={{ once: true }}
-            variants={featuresVariants}
+          <motion.div
+            variants={stagger}
+            initial={reduce ? false : 'hidden'}
+            whileInView={reduce ? undefined : 'visible'}
+            viewport={{ once: true, margin: '-80px' }}
+            className="mt-14 grid gap-5 sm:grid-cols-2 lg:grid-cols-3"
           >
-            {features.map(({ icon: Icon, label, desc }, i) => (
-              <motion.div 
-                key={label}
+            {features.map(({ icon: Icon, title, desc }) => (
+              <motion.div
+                key={title}
                 variants={itemVariants}
-                whileHover={{ 
-                  y: -10, 
-                  scale: 1.02,
-                  boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
-                }}
-                className="p-8 rounded-2xl hover:bg-slate-800/50 border border-slate-700/50 hover:border-primary-500/30 group cursor-pointer shadow-lg hover:shadow-2xl transition-all"
+                className="group rounded-2xl border border-slate-800 bg-slate-900/50 p-6 transition-colors hover:border-primary-500/40 hover:bg-slate-900"
               >
-                <div className="w-16 h-16 bg-gradient-to-br from-primary-500 to-primary-600 rounded-2xl flex items-center justify-center mb-6 group-hover:scale-110 transition-transform">
-                  <Icon className="h-8 w-8 text-white" />
+                <div className="mb-5 flex h-11 w-11 items-center justify-center rounded-xl bg-primary-500/15 text-primary-300 ring-1 ring-inset ring-primary-500/20">
+                  <Icon className="h-5 w-5" aria-hidden="true" />
                 </div>
-                <h3 className="text-2xl font-semibold mb-3 text-slate-100">{label}</h3>
-                <p className="text-slate-400 leading-relaxed">{desc}</p>
+                <h3 className="text-lg font-semibold text-slate-100">{title}</h3>
+                <p className="mt-2 text-sm leading-relaxed text-slate-400">{desc}</p>
               </motion.div>
             ))}
           </motion.div>
         </section>
-      </motion.main>
 
-      {/* Footer */}
-      <footer className="mt-32 border-t border-slate-700/50 bg-slate-900/50 backdrop-blur-lg">
-        <div className="mx-auto w-full max-w-6xl px-6 py-20">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-12 mb-12">
-            {/* Brand */}
-            <div className="space-y-4">
-              <Link href="/" className="text-2xl font-bold bg-gradient-to-r from-primary-400 to-primary-500 bg-clip-text text-transparent">
-                FlowForge
-              </Link>
-              <p className="text-slate-400 max-w-md leading-relaxed">
-                AI-powered workflow automation for modern teams. Secure, scalable, and built for production.
-              </p>
-              <div className="flex gap-4">
-                <a href="https://github.com" className="p-3 bg-slate-800 rounded-xl hover:bg-slate-700 transition-all">
-                  <Github className="h-5 w-5" />
-                </a>
-                <a href="https://twitter.com" className="p-3 bg-slate-800 rounded-xl hover:bg-slate-700 transition-all">
-                  <Twitter className="h-5 w-5" />
-                </a>
+        <section aria-labelledby="automation-heading" className="border-y border-slate-800 bg-slate-900/40">
+          <div className="mx-auto w-full max-w-6xl px-5 py-20 sm:px-6 lg:py-28">
+            <div className="grid items-center gap-12 lg:grid-cols-2">
+              <div>
+                <p className="text-sm font-semibold uppercase tracking-wider text-primary-400">Automation</p>
+                <h2 id="automation-heading" className="mt-3 text-3xl font-bold tracking-tight sm:text-4xl">
+                  Watch an event travel end to end
+                </h2>
+                <p className="mt-4 text-lg text-slate-400">
+                  From the incoming webhook to the last HTTP call, every handoff is observable and every secret stays redacted.
+                </p>
+              </div>
+
+              <div className="relative overflow-hidden rounded-2xl border border-slate-800 bg-slate-950/80 p-6">
+                <svg viewBox="0 0 420 220" className="h-auto w-full" role="img" aria-label="Automation flow diagram">
+                  <defs>
+                    <linearGradient id="flow" x1="0%" y1="0%" x2="100%" y2="0%">
+                      <stop offset="0%" stopColor="#A65454" />
+                      <stop offset="100%" stopColor="#C47A7A" />
+                    </linearGradient>
+                  </defs>
+
+                  {[
+                    { x: 30, label: 'Webhook' },
+                    { x: 150, label: 'Queue' },
+                    { x: 270, label: 'Worker' },
+                    { x: 390, label: 'HTTP' },
+                  ].map((node, index) => (
+                    <g key={node.label}>
+                      <circle cx={node.x} cy={110} r={26} fill="#111827" stroke="#8B3A3A" strokeWidth={2} />
+                      <text x={node.x} y={114} textAnchor="middle" fill="#F3F4F6" fontSize={11} fontWeight={600}>
+                        {node.label}
+                      </text>
+                      {index < 3 && (
+                        <line
+                          x1={node.x + 26}
+                          y1={110}
+                          x2={node.x + 94}
+                          y2={110}
+                          stroke="url(#flow)"
+                          strokeWidth={2}
+                          strokeDasharray="6 6"
+                        />
+                      )}
+                    </g>
+                  ))}
+
+                  <circle cx={56} cy={110} r={5} fill="#C47A7A">
+                    <animate attributeName="cx" values="56;176;296;390" dur="3s" repeatCount="indefinite" />
+                    <animate attributeName="opacity" values="1;1;1;0" dur="3s" repeatCount="indefinite" />
+                  </circle>
+                </svg>
               </div>
             </div>
+          </div>
+        </section>
 
-            {/* Product */}
+        <section id="how" aria-labelledby="how-heading" className="border-y border-slate-800 bg-slate-900/40">
+          <div className="mx-auto w-full max-w-6xl px-5 py-20 sm:px-6 lg:py-28">
+            <div className="grid gap-12 lg:grid-cols-[0.9fr_1.1fr] lg:items-center">
+              <div>
+                <motion.p
+                  initial={reduce ? false : { opacity: 0, y: 16 }}
+                  animate={reduce ? undefined : { opacity: 1, y: 0 }}
+                  transition={{ duration: reduce ? 0 : 0.5 }}
+                  className="text-sm font-semibold uppercase tracking-wider text-primary-400"
+                >
+                  How it works
+                </motion.p>
+                <motion.h2
+                  id="how-heading"
+                  initial={reduce ? false : { opacity: 0, y: 16 }}
+                  animate={reduce ? undefined : { opacity: 1, y: 0 }}
+                  transition={{ duration: reduce ? 0 : 0.55, delay: reduce ? 0 : 0.08 }}
+                  className="mt-3 text-3xl font-bold tracking-tight sm:text-4xl"
+                >
+                  From event to execution in three steps
+                </motion.h2>
+                <motion.p
+                  initial={reduce ? false : { opacity: 0, y: 16 }}
+                  animate={reduce ? undefined : { opacity: 1, y: 0 }}
+                  transition={{ duration: reduce ? 0 : 0.55, delay: reduce ? 0 : 0.16 }}
+                  className="mt-4 max-w-md text-lg text-slate-400"
+                >
+                  You keep your own services. FlowForge sits between the event and the work.
+                </motion.p>
+              </div>
+
+              <ol className="relative space-y-4">
+                {steps.map((step, index) => (
+                  <li key={step.title} className="flex gap-4">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-primary-500/40 bg-primary-500/15 text-sm font-semibold text-primary-300">
+                      {index + 1}
+                    </div>
+                    <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-5">
+                      <h3 className="font-semibold text-slate-100">{step.title}</h3>
+                      <p className="mt-1 text-sm text-slate-400">{step.desc}</p>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            </div>
+
+            <motion.div
+              initial={reduce ? false : { opacity: 0, y: 20 }}
+              animate={reduce ? undefined : { opacity: 1, y: 0 }}
+              transition={{ duration: reduce ? 0 : 0.6, delay: reduce ? 0 : 0.1 }}
+              className="mt-14 overflow-hidden rounded-2xl border border-slate-800 bg-slate-950/80"
+            >
+              <div className="border-b border-slate-800 px-5 py-3 font-mono text-xs text-slate-500">
+                signed request
+              </div>
+              <pre className="overflow-x-auto p-5 font-mono text-[13px] leading-6 text-slate-300">
+                <code>
+                  <span className="text-slate-500">curl</span> <span className="text-primary-300">-X POST</span>{' '}
+                  <span className="text-slate-200">https://api.example.com/api/webhook/ord_123</span>
+                  {'\n'}
+                  {'  '}
+                  <span className="text-slate-500">-H</span> <span className="text-slate-400">&apos;Content-Type: application/json&apos;</span>
+                  {'\n'}
+                  {'  '}
+                  <span className="text-slate-500">-H</span>{' '}
+                  <span className="text-slate-400">&apos;X-Flowforge-Timestamp: 1735689600&apos;</span>
+                  {'\n'}
+                  {'  '}
+                  <span className="text-slate-500">-H</span>{' '}
+                  <span className="text-slate-400">&apos;X-Flowforge-Signature: sha256=…&apos;</span>
+                  {'\n'}
+                  {'  '}
+                  <span className="text-slate-500">-d</span>{' '}
+                  <span className="text-slate-400">&apos;{"{"}&quot;event&quot;:&quot;order.created&quot;,&quot;orderId&quot;:&quot;ord_123&quot;{"}"}&apos;</span>
+                  {'\n\n'}
+                  <span className="text-success">202 Accepted</span>{' '}
+                  <span className="text-slate-500">·</span>{' '}
+                  <span className="text-slate-400">execution queued</span>
+                </code>
+              </pre>
+            </motion.div>
+          </div>
+        </section>
+
+        <section aria-labelledby="stack-heading" className="mx-auto w-full max-w-6xl px-5 py-20 sm:px-6 lg:py-28">
+          <motion.div
+            variants={stagger}
+            initial={reduce ? false : 'hidden'}
+            whileInView={reduce ? undefined : 'visible'}
+            viewport={{ once: true, margin: '-80px' }}
+            className="mx-auto max-w-2xl text-center"
+          >
+            <motion.p variants={itemVariants} className="text-sm font-semibold uppercase tracking-wider text-primary-400">
+              Architecture
+            </motion.p>
+            <motion.h2
+              id="stack-heading"
+              variants={itemVariants}
+              className="mt-3 text-3xl font-bold tracking-tight sm:text-4xl"
+            >
+              Simple parts, assembled deliberately
+            </motion.h2>
+            <motion.p variants={itemVariants} className="mt-4 text-lg text-slate-400">
+              A small, legible stack that keeps webhooks fast and executions observable.
+            </motion.p>
+          </motion.div>
+
+          <div className="mt-12 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {stack.map((item) => (
+              <div
+                key={item.name}
+                className="rounded-2xl border border-slate-800 bg-slate-900/50 p-5"
+              >
+                <h3 className="font-semibold text-slate-100">{item.name}</h3>
+                <p className="mt-2 text-sm leading-relaxed text-slate-400">{item.role}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="border-t border-slate-800 bg-slate-900/40">
+          <div className="mx-auto w-full max-w-4xl px-5 py-16 text-center sm:px-6 lg:py-24">
+            <motion.h2
+              initial={reduce ? false : { opacity: 0, y: 16 }}
+              animate={reduce ? undefined : { opacity: 1, y: 0 }}
+              transition={{ duration: reduce ? 0 : 0.5 }}
+              className="text-3xl font-bold tracking-tight sm:text-4xl"
+            >
+              Ready for your next webhook?
+            </motion.h2>
+            <motion.p
+              initial={reduce ? false : { opacity: 0, y: 16 }}
+              animate={reduce ? undefined : { opacity: 1, y: 0 }}
+              transition={{ duration: reduce ? 0 : 0.5, delay: reduce ? 0 : 0.08 }}
+              className="mx-auto mt-4 max-w-xl text-lg text-slate-400"
+            >
+              Create a workflow, attach your endpoint, and send a signed test event.
+            </motion.p>
+            <motion.div
+              initial={reduce ? false : { opacity: 0, y: 16 }}
+              animate={reduce ? undefined : { opacity: 1, y: 0 }}
+              transition={{ duration: reduce ? 0 : 0.5, delay: reduce ? 0 : 0.16 }}
+              className="mt-8 flex flex-wrap justify-center gap-3"
+            >
+              <Link
+                href="/register"
+                className="inline-flex items-center gap-2 rounded-lg bg-primary-500 px-6 py-3.5 text-base font-semibold text-white transition-colors hover:bg-primary-400"
+              >
+                Start free
+                <ArrowRight className="h-5 w-5" aria-hidden="true" />
+              </Link>
+              <Link
+                href="/documentation"
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900/60 px-6 py-3.5 text-base font-semibold text-slate-200 transition-colors hover:border-slate-600 hover:bg-slate-800"
+              >
+                Read the docs
+              </Link>
+            </motion.div>
+          </div>
+        </section>
+      </main>
+
+      <footer className="border-t border-slate-800 bg-slate-950">
+        <div className="mx-auto w-full max-w-6xl px-5 py-14 sm:px-6">
+          <div className="grid gap-10 md:grid-cols-[1.4fr_1fr_1fr]">
             <div>
-              <h4 className="text-lg font-semibold mb-6 text-slate-200">Product</h4>
-              <ul className="space-y-3 text-sm text-slate-400">
-                <li><Link href="/dashboard" className="hover:text-slate-50 transition-colors">Dashboard</Link></li>
-                <li><Link href="/documentation" className="hover:text-slate-50 transition-colors">Documentation</Link></li>
-                <li><Link href="/api" className="hover:text-slate-50 transition-colors">API Reference</Link></li>
-                <li><Link href="/integrations" className="hover:text-slate-50 transition-colors">Integrations</Link></li>
+              <Link href="/" className="text-xl font-semibold tracking-tight">
+                Flow<span className="text-primary-400">Forge</span>
+              </Link>
+              <p className="mt-3 max-w-sm text-sm leading-relaxed text-slate-400">
+                Signed webhooks, multi-step workflows, and step-level logs for teams building event-driven products.
+              </p>
+            </div>
+
+            <nav aria-label="Product">
+              <h3 className="text-sm font-semibold text-slate-200">Product</h3>
+              <ul className="mt-4 space-y-2.5 text-sm text-slate-400">
+                <li>
+                  <Link href="/dashboard" className="transition-colors hover:text-white">
+                    Dashboard
+                  </Link>
+                </li>
+                <li>
+                  <Link href="/dashboard/workflows" className="transition-colors hover:text-white">
+                    Workflows
+                  </Link>
+                </li>
+                <li>
+                  <Link href="/dashboard/webhooks" className="transition-colors hover:text-white">
+                    Webhooks
+                  </Link>
+                </li>
               </ul>
-            </div>
+            </nav>
 
-            {/* Company */}
-            <div>
-              <h4 className="text-lg font-semibold mb-6 text-slate-200">Company</h4>
-              <ul className="space-y-3 text-sm text-slate-400">
-                <li><Link href="/about" className="hover:text-slate-50 transition-colors">About Us</Link></li>
-                <li><Link href="/careers" className="hover:text-slate-50 transition-colors">Careers</Link></li>
-                <li><Link href="/blog" className="hover:text-slate-50 transition-colors">Blog</Link></li>
+            <nav aria-label="Resources">
+              <h3 className="text-sm font-semibold text-slate-200">Resources</h3>
+              <ul className="mt-4 space-y-2.5 text-sm text-slate-400">
+                <li>
+                  <Link href="/documentation" className="transition-colors hover:text-white">
+                    Documentation
+                  </Link>
+                </li>
+                <li>
+                  <Link href="/privacy" className="transition-colors hover:text-white">
+                    Privacy
+                  </Link>
+                </li>
+                <li>
+                  <Link href="/terms" className="transition-colors hover:text-white">
+                    Terms
+                  </Link>
+                </li>
               </ul>
-            </div>
-
-            {/* Newsletter */}
-            <div>
-              <h4 className="text-lg font-semibold mb-6 text-slate-200">Stay Updated</h4>
-              <p className="text-slate-400 mb-4 text-sm">Get product updates and AI automation tips.</p>
-              <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); alert('Thanks for subscribing!'); }}>
-                <input
-                  type="email"
-                  placeholder="your@email.com"
-                  className="flex-1 px-4 py-3 bg-slate-800 border border-slate-700 rounded-xl text-slate-200 placeholder-slate-500 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 transition-all"
-                  required
-                />
-                <button type="submit" className="p-3 bg-primary-500 hover:bg-primary-600 rounded-xl transition-all flex items-center justify-center">
-                  <Mail className="h-5 w-5" />
-                </button>
-              </form>
-            </div>
+            </nav>
           </div>
 
-          <div className="border-t border-slate-700 pt-8 flex flex-col md:flex-row justify-between items-center text-sm text-slate-500">
-            <span>&copy; {new Date().getFullYear()} FlowForge. All rights reserved.</span>
-            <div className="flex gap-6 mt-4 md:mt-0">
-              <Link href="/privacy" className="hover:text-slate-400">Privacy Policy</Link>
-              <Link href="/terms" className="hover:text-slate-400">Terms of Service</Link>
-              <Link href="/security" className="hover:text-slate-400">Security</Link>
-              <Link href="/status" className="hover:text-slate-400">Status</Link>
-            </div>
+          <div className="mt-10 flex flex-col gap-3 border-t border-slate-800 pt-6 text-sm text-slate-500 sm:flex-row sm:items-center sm:justify-between">
+            <p>© {new Date().getFullYear()} FlowForge. All rights reserved.</p>
+            <p>Built with FastAPI, Redis, and Next.js.</p>
           </div>
         </div>
       </footer>
     </div>
   );
 }
-

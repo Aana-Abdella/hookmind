@@ -4,8 +4,9 @@ import './globals.css';
 import { Providers } from './providers';
 
 export const metadata: Metadata = {
-  title: 'FlowForge - AI-Powered Automation Platform',
-  description: 'AI-powered workflow automation SaaS for modern teams',
+  title: 'FlowForge — Signed Webhooks and Multi-Step Workflows',
+  description:
+    'FlowForge receives signed webhooks, runs multi-step HTTP workflows on Redis-backed workers, and logs every step with secrets redacted.',
 };
 
 export default function RootLayout({
