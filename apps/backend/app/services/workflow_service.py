@@ -122,31 +122,3 @@ class WorkflowService:
 
     def set_active(self, *, user: User, workflow_id: str, active: bool) -> dict:
         return self.update(user=user, workflow_id=workflow_id, name=None, is_active=active, definition=None)
-
-    def enqueue_webhook(self, *, workflow_key: str, text: str) -> dict:
-        workflow = self.db.query(Workflow).filter(Workflow.webhook_key == workflow_key).first()
-        if not workflow or not workflow.is_active:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found or disabled")
-
-        usage = self.db.query(UsageSummary).filter(UsageSummary.tenant_id == workflow.tenant_id).first()
-        if usage and usage.plan == "FREE" and usage.total_executions >= self.settings.free_plan_limit:
-            raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail="Free plan limit reached")
-
-        log = LogEntry(
-            tenant_id=workflow.tenant_id,
-            workflow_id=workflow.id,
-            input_text=text,
-            status=LogStatusEnum.PENDING,
-        )
-        self.db.add(log)
-        self.db.commit()
-        self.db.refresh(log)
-
-        from app.worker.tasks import process_log_task
-
-        process_log_task.delay(log.id)
-
-        return {
-            "jobId": log.id,
-            "status": log.status.value,
-        }
