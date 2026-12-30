@@ -58,6 +58,7 @@ __pycache__/
 *.pyc
 .pytest_cache/
 backend-fastapi/.venv/
+apps/backend/.venv/
 backend-fastapi/test.db
 apps/backend/test.db
 *.tsbuildinfo
