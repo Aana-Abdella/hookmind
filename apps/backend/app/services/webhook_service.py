@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import time
 from typing import Any
 
@@ -21,6 +22,8 @@ from app.services.webhook_auth import (
 
 settings = get_settings()
 
+logger = logging.getLogger(__name__)
+
 
 class WebhookService:
     def __init__(self, db: Session) -> None:
@@ -39,10 +42,12 @@ class WebhookService:
             .first()
         )
         if not workflow:
+            logger.warning("webhook_rejected reason=workflow_not_found")
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Webhook not found")
 
         secret = decrypt_webhook_secret(workflow.webhook_secret)
         if not secret:
+            logger.warning("webhook_rejected workflow_id=%s reason=signing_secret_missing", workflow.id)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Webhook signing secret is not configured; rotate it before use",
@@ -57,21 +62,36 @@ class WebhookService:
                 tolerance_seconds=settings.webhook_timestamp_tolerance_seconds,
             )
         except WebhookAuthError as exc:
+            logger.warning(
+                "webhook_rejected workflow_id=%s reason=%s",
+                workflow.id,
+                exc,
+            )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)
             ) from exc
 
+        header_event_id = (headers.get("x-flowforge-event-id") or "").strip()
         try:
             payload = WebhookPayload.model_validate_json(raw_body)
-        except Exception as exc:
+        except Exception:
+            logger.warning(
+                "webhook_rejected workflow_id=%s event_id=%s reason=invalid_payload",
+                workflow.id,
+                header_event_id or None,
+            )
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="Invalid webhook payload",
-            ) from exc
+            ) from None
 
-        event_id = (headers.get("x-flowforge-event-id") or "").strip()
+        event_id = header_event_id
         if not event_id:
             if settings.require_webhook_event_id:
+                logger.warning(
+                    "webhook_rejected workflow_id=%s reason=missing_event_id",
+                    workflow.id,
+                )
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="X-Flowforge-Event-Id header is required",
@@ -87,6 +107,12 @@ class WebhookService:
             existing = self._find_event(lookup_db, workflow, event_id)
         if existing is not None:
             self.db.rollback()
+            logger.info(
+                "webhook_duplicate workflow_id=%s event_id=%s job_id=%s",
+                workflow.id,
+                event_id,
+                existing.log_entry_id,
+            )
             return self._duplicate_response(existing, lookup_db)
 
         log = LogEntry(
@@ -122,6 +148,12 @@ class WebhookService:
         from app.worker.tasks import process_log_task
 
         process_log_task.delay(log.id)
+        logger.info(
+            "webhook_enqueued workflow_id=%s event_id=%s job_id=%s",
+            workflow.id,
+            event_id,
+            log.id,
+        )
         return {
             "jobId": log.id,
             "status": log.status.value,
