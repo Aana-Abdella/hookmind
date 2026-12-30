@@ -900,3 +900,70 @@ class TestStepPersistence:
         ).first()
         assert row is not None
         assert row.status == StepStatusEnum.NEEDS_REVIEW
+
+    def test_post_503_after_send_marks_needs_review(self, db_session, monkeypatch):
+        """A POST that receives a 5xx may have been processed remotely. It must
+        be NEEDS_REVIEW, not FAILED, so a retry cannot silently resend it."""
+        from app.models import StepLog, StepStatusEnum
+
+        monkeypatch.setattr("app.services.http_step.socket.getaddrinfo", _fake_dns_public)
+        monkeypatch.setattr(
+            "app.services.http_step._execute_single_request",
+            lambda **kw: _make_streamed_response(503),
+        )
+
+        log = self._make_db_fixtures(db_session)
+        definition = {
+            "steps": [
+                {
+                    "id": "post-1",
+                    "type": "http",
+                    "config": {
+                        "url": "https://example.com/hook",
+                        "method": "POST",
+                        "body": "{}",
+                        "retry_on_5xx": True,
+                    },
+                }
+            ]
+        }
+
+        with pytest.raises(ValueError, match="post-1"):
+            _run_definition(definition, "input", db=db_session, log_entry_id=log.id,
+                            overall_deadline=time.monotonic() + 60)
+
+        row = db_session.query(StepLog).filter(
+            StepLog.log_entry_id == log.id, StepLog.step_id == "post-1"
+        ).first()
+        assert row is not None
+        assert row.status == StepStatusEnum.NEEDS_REVIEW
+
+    def test_post_preparation_failure_marks_failed_not_needs_review(self, db_session):
+        """A POST blocked before transport (SSRF) was never sent, so it must
+        be FAILED and retryable, not NEEDS_REVIEW."""
+        from app.models import StepLog, StepStatusEnum
+
+        log = self._make_db_fixtures(db_session)
+        definition = {
+            "steps": [
+                {
+                    "id": "post-1",
+                    "type": "http",
+                    "config": {
+                        "url": "http://192.168.1.1/hook",
+                        "method": "POST",
+                        "body": "{}",
+                    },
+                }
+            ]
+        }
+
+        with pytest.raises(ValueError, match="post-1"):
+            _run_definition(definition, "input", db=db_session, log_entry_id=log.id,
+                            overall_deadline=time.monotonic() + 60)
+
+        row = db_session.query(StepLog).filter(
+            StepLog.log_entry_id == log.id, StepLog.step_id == "post-1"
+        ).first()
+        assert row is not None
+        assert row.status == StepStatusEnum.FAILED

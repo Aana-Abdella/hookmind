@@ -24,7 +24,14 @@ from celery import Task
 from app.db.session import SessionLocal
 from app.models import LogEntry, LogStatusEnum, StepLog, StepStatusEnum, UsageSummary, Workflow
 from app.services.ai_service import AIService
-from app.services.http_step import HttpStepConfig, HttpStepResult, SsrfError, execute_http_step
+from app.services.http_step import (
+    HttpPreparationError,
+    HttpStepConfig,
+    HttpStepResult,
+    SsrfError,
+    _execute_http_step_prepared,
+    _prepare_http_request,
+)
 from app.worker.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
@@ -163,6 +170,7 @@ def _run_definition(
         step_output: dict[str, Any] = {}
         step_error: str | None = None
         step_failed = False
+        request_sent = False
 
         try:
             if step_type == "ai":
@@ -189,10 +197,26 @@ def _run_definition(
                 except Exception as exc:
                     raise ValueError(f"Invalid HTTP step config for {step_id!r}: {exc}") from exc
 
-                result: HttpStepResult = execute_http_step(
-                    config,
-                    outputs,
-                    overall_deadline=overall_deadline,
+                # Prepare/validate without touching the network. If this fails,
+                # no request was sent and the step must stay FAILED (not
+                # NEEDS_REVIEW), otherwise a retry could be blocked forever.
+                try:
+                    prepared_config, resolved_ip, original_host, _original_scheme = _prepare_http_request(config, outputs)
+                except HttpPreparationError as exc:
+                    raise ValueError(f"HTTP step {step_id!r} not sent: {exc}") from exc
+
+                if time.monotonic() >= overall_deadline:
+                    raise ValueError(f"Overall execution deadline exceeded before HTTP step {step_id!r}")
+
+                # From here the request may reach the remote side. Any failure
+                # after this point leaves the outcome unknown for POST/PATCH.
+                request_sent = True
+                result: HttpStepResult = _execute_http_step_prepared(
+                    prepared_config,
+                    resolved_ip,
+                    original_host,
+                    _original_scheme,
+                    overall_deadline,
                 )
 
                 step_output = {
@@ -227,14 +251,14 @@ def _run_definition(
             step_log.error_message = step_error
 
             if step_failed:
-                # For non-idempotent methods that were sent (RUNNING when we
-                # crashed previously), we cannot know if the remote side acted.
-                # Mark NEEDS_REVIEW so the operator decides before retrying.
+                # For non-idempotent methods that were dispatched, the remote
+                # outcome may be unknown even when the HTTP call returned an
+                # error. Mark NEEDS_REVIEW so a retry cannot silently resend.
+                # Preparation/config failures before dispatch stay FAILED.
                 if (
                     step_type == "http"
                     and step.get("config", {}).get("method", "GET").upper() in _NON_IDEMPOTENT_METHODS
-                    and existing_row is not None
-                    and existing_row.status == StepStatusEnum.RUNNING
+                    and request_sent
                 ):
                     step_log.status = StepStatusEnum.NEEDS_REVIEW
                 else:

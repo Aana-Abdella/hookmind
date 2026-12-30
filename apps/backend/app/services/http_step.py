@@ -479,6 +479,38 @@ def _stream_bytes(raw: bytes) -> tuple[str, bool]:
     return raw.decode("utf-8", errors="replace"), truncated
 
 
+class HttpPreparationError(ValueError):
+    """Raised when an HTTP step cannot be prepared without sending a request."""
+
+
+def _prepare_http_request(
+    config: HttpStepConfig,
+    outputs: dict[str, dict[str, Any]],
+) -> tuple[HttpStepConfig, str, str, str]:
+    """Validate/substitute an HTTP step without touching the network.
+
+    Returns the effective config, the resolved IP, the original host and the
+    original scheme. Raises HttpPreparationError when no request may be sent
+    (SSRF block or unresolved/invalid substitution).
+    """
+    try:
+        original_scheme, original_host, resolved_ip = _validate_url_ssrf(config.url)
+    except SsrfError as exc:
+        raise HttpPreparationError(str(exc)) from exc
+
+    try:
+        config = _apply_substitutions(config, outputs, original_scheme, original_host)
+    except ValueError as exc:
+        raise HttpPreparationError(f"Substitution error: {exc}") from exc
+
+    try:
+        _, _, resolved_ip = _validate_url_ssrf(config.url)
+    except SsrfError as exc:
+        raise HttpPreparationError(str(exc)) from exc
+
+    return config, resolved_ip, original_host, original_scheme
+
+
 def execute_http_step(
     config: HttpStepConfig,
     outputs: dict[str, dict[str, Any]],
@@ -486,29 +518,27 @@ def execute_http_step(
     overall_deadline: float,
 ) -> HttpStepResult:
     """Execute one HTTP step, respecting the overall deadline."""
-
-    # --- SSRF + scheme validation on original URL ---
     try:
-        original_scheme, original_host, resolved_ip = _validate_url_ssrf(config.url)
-    except SsrfError as exc:
-        logger.warning("SSRF guard blocked URL %s: %s", _safe_log_url(config.url), exc)
-        return HttpStepResult(status_code=0, headers={}, body="", failed=True, error=str(exc))
-
-    # --- Output substitution ---
-    try:
-        config = _apply_substitutions(config, outputs, original_scheme, original_host)
-    except ValueError as exc:
+        prepared, resolved_ip, original_host, original_scheme = _prepare_http_request(config, outputs)
+    except HttpPreparationError as exc:
+        logger.warning("HTTP step preparation failed: %s", exc)
         return HttpStepResult(
-            status_code=0, headers={}, body="", failed=True, error=f"Substitution error: {exc}"
+            status_code=0, headers={}, body="", failed=True, error=str(exc)
         )
+    return _execute_http_step_prepared(
+        prepared, resolved_ip, original_host, original_scheme, overall_deadline
+    )
 
-    # --- Re-validate after substitution ---
-    try:
-        _, _, resolved_ip = _validate_url_ssrf(config.url)
-    except SsrfError as exc:
-        logger.warning("SSRF guard blocked substituted URL %s: %s", _safe_log_url(config.url), exc)
-        return HttpStepResult(status_code=0, headers={}, body="", failed=True, error=str(exc))
 
+def _execute_http_step_prepared(
+    config: HttpStepConfig,
+    resolved_ip: str,
+    original_host: str,
+    original_scheme: str,
+    overall_deadline: float,
+) -> HttpStepResult:
+    """Execute a prepared HTTP step. Callers must prepare first when a failed
+    attempt must not be classified as a sent non-idempotent request."""
     can_retry = config.retry_on_5xx and config.method in _IDEMPOTENT_METHODS
 
     current_url = config.url
