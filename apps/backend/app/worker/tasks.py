@@ -18,10 +18,12 @@ import logging
 import time
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlparse
 
 from celery import Task
 from pydantic import ValidationError
 
+from app.core.redact import redact_text
 from app.db.session import SessionLocal
 from app.models import LogEntry, LogStatusEnum, StepLog, StepStatusEnum, UsageSummary, Workflow
 from app.schemas.workflow import WorkflowDefinition
@@ -65,6 +67,17 @@ def _validation_error_summary(exc: ValidationError) -> str:
         location = ".".join(str(part) for part in error.get("loc", ()))
         parts.append(f"{location or 'definition'}: {error.get('msg', 'invalid value')}")
     return "; ".join(parts)
+
+
+def _safe_step_target(step: dict[str, Any]) -> str | None:
+    """Log only scheme://host, never path, query, or header values."""
+    if step.get("type") != "http":
+        return None
+    url = str(step.get("config", {}).get("url", ""))
+    parsed = urlparse(url)
+    if parsed.scheme and parsed.hostname:
+        return f"{parsed.scheme}://{parsed.hostname}"
+    return None
 
 
 def _run_definition(
@@ -182,6 +195,22 @@ def _run_definition(
         step_failed = False
         request_sent = False
 
+        step_started = time.monotonic()
+        http_method_for_log = (
+            str(step.get("config", {}).get("method", "")).upper()
+            if step_type == "http"
+            else None
+        )
+        logger.info(
+            "workflow_step_start log_id=%s step_id=%s index=%d type=%s method=%s target=%s",
+            log_entry_id,
+            step_id,
+            step_index,
+            step_type,
+            http_method_for_log or None,
+            _safe_step_target(step),
+        )
+
         try:
             if step_type == "ai":
                 operation = step.get("operation") or step.get("config", {}).get("operation", "summarize")
@@ -258,7 +287,7 @@ def _run_definition(
         if db is not None and step_log is not None:
             step_log.finished_at = _now()
             step_log.output = step_output if not step_failed else None
-            step_log.error_message = step_error
+            step_log.error_message = redact_text(step_error, 1000) if step_failed else None
 
             if step_failed:
                 # For non-idempotent methods that were dispatched, the remote
@@ -276,6 +305,19 @@ def _run_definition(
             else:
                 step_log.status = StepStatusEnum.SUCCESS
             db.commit()
+
+        duration_ms = int((time.monotonic() - step_started) * 1000)
+        logger.info(
+            "workflow_step_finish log_id=%s step_id=%s index=%d type=%s status=%s "
+            "duration_ms=%d error=%s",
+            log_entry_id,
+            step_id,
+            step_index,
+            step_type,
+            step_log.status.value if step_log is not None else StepStatusEnum.FAILED.value,
+            duration_ms,
+            redact_text(step_error, 500),
+        )
 
         if step_failed:
             raise ValueError(step_error)
@@ -341,7 +383,7 @@ def process_log_task(self: Task, log_id: str) -> None:
             raise self.retry(exc=exc)
 
         log.status = LogStatusEnum.FAILED
-        log.error_message = str(exc)
+        log.error_message = redact_text(str(exc), 1000)
         log.updated_at = _now()
 
         usage = db.query(UsageSummary).filter(UsageSummary.tenant_id == log.tenant_id).first()
