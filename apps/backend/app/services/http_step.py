@@ -23,7 +23,7 @@ import urllib.parse
 from typing import Any
 
 import httpx
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.services.header_crypto import decrypt_header_value, is_encrypted, mask_header_value
 from app.services.secrets import is_secret_header
@@ -152,6 +152,8 @@ def _decrypt_request_headers(headers: dict[str, str]) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 
 class HttpStepConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     url: str = Field(min_length=1, max_length=2048)
     method: str = Field(default="GET")
     # Header values may be plain-text or Fernet-encrypted ("fernet:…").

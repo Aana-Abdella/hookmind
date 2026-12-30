@@ -20,9 +20,11 @@ from datetime import datetime, timezone
 from typing import Any
 
 from celery import Task
+from pydantic import ValidationError
 
 from app.db.session import SessionLocal
 from app.models import LogEntry, LogStatusEnum, StepLog, StepStatusEnum, UsageSummary, Workflow
+from app.schemas.workflow import WorkflowDefinition
 from app.services.ai_service import AIService
 from app.services.http_step import (
     HttpPreparationError,
@@ -55,6 +57,14 @@ def _increment_usage(summary: UsageSummary | None, *, success: bool) -> None:
 
 def _now() -> datetime:
     return datetime.now(tz=timezone.utc)
+
+
+def _validation_error_summary(exc: ValidationError) -> str:
+    parts: list[str] = []
+    for error in exc.errors()[:5]:
+        location = ".".join(str(part) for part in error.get("loc", ()))
+        parts.append(f"{location or 'definition'}: {error.get('msg', 'invalid value')}")
+    return "; ".join(parts)
 
 
 def _run_definition(
@@ -289,6 +299,17 @@ def process_log_task(self: Task, log_id: str) -> None:
         workflow = db.query(Workflow).filter(Workflow.id == log.workflow_id).first()
         if not workflow:
             raise ValueError("Workflow not found")
+
+        try:
+            WorkflowDefinition.model_validate(workflow.definition)
+        except ValidationError as exc:
+            log.status = LogStatusEnum.FAILED
+            log.error_message = "Invalid workflow definition: " + _validation_error_summary(exc)
+            log.updated_at = _now()
+            usage = db.query(UsageSummary).filter(UsageSummary.tenant_id == log.tenant_id).first()
+            _increment_usage(usage, success=False)
+            db.commit()
+            return
 
         overall_deadline = time.monotonic() + _OVERALL_DEADLINE_SECONDS
         output_text, _step_outputs = _run_definition(
