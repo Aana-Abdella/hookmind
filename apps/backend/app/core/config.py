@@ -44,12 +44,14 @@ class Settings(BaseSettings):
     env: str = Field(default="development", alias="ENV")
     api_v1_prefix: str = "/api"
     backend_public_url: str = Field(default="http://localhost:4000", alias="BACKEND_PUBLIC_URL")
+    frontend_public_url: str = Field(default="http://localhost:3000", alias="FRONTEND_PUBLIC_URL")
 
     database_url: str = Field(alias="DATABASE_URL")
     redis_url: str = Field(alias="REDIS_URL")
 
     jwt_secret: str = Field(alias="JWT_SECRET")
     jwt_refresh_secret: str = Field(alias="JWT_REFRESH_SECRET")
+    oauth_credentials: dict[str, dict[str, str]] = Field(default_factory=dict, alias="OAUTH_CREDENTIALS")
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 7
 

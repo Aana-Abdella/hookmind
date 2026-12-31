@@ -1,5 +1,6 @@
 from app.models.entities import (
     ApiKey,
+    IntegrationConnection,
     LogEntry,
     LogStatusEnum,
     PlanEnum,
@@ -18,6 +19,7 @@ from app.models.entities import (
 
 __all__ = [
     "ApiKey",
+    "IntegrationConnection",
     "LogEntry",
     "LogStatusEnum",
     "PlanEnum",

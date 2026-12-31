@@ -26,7 +26,8 @@ from pydantic import ValidationError
 from app.core.redact import redact_text
 from app.db.session import SessionLocal
 from app.models import LogEntry, LogStatusEnum, StepLog, StepStatusEnum, UsageSummary, Workflow
-from app.schemas.workflow import WorkflowDefinition
+from app.schemas.workflow import IntegrationStepConfig, WorkflowDefinition
+from app.services.integrations.executor import execute_integration_step
 from app.services.ai_service import AIService
 from app.services.http_step import (
     HttpPreparationError,
@@ -72,6 +73,8 @@ def _validation_error_summary(exc: ValidationError) -> str:
 def _safe_step_target(step: dict[str, Any]) -> str | None:
     """Log only scheme://host, never path, query, or header values."""
     if step.get("type") != "http":
+        if step.get("type") == "integration":
+            return f"integration:{step.get('config', {}).get('provider', '?')}"
         return None
     url = str(step.get("config", {}).get("url", ""))
     parsed = urlparse(url)
@@ -87,6 +90,8 @@ def _run_definition(
     overall_deadline: float | None = None,
     db=None,
     log_entry_id: str | None = None,
+    tenant_id: str | None = None,
+    user_id: str | None = None,
 ) -> tuple[str, dict[str, dict[str, Any]]]:
     """Execute workflow steps in declaration order.
 
@@ -274,6 +279,23 @@ def _run_definition(
                 else:
                     value = result.body
 
+            elif step_type == "integration":
+                if db is None or tenant_id is None or user_id is None:
+                    raise ValueError("Integration step requires workflow ownership context")
+                cfg = IntegrationStepConfig(**step.get("config", {}))
+                step_output = execute_integration_step(
+                    db=db,
+                    connection_id=cfg.connection_id,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    provider_id=cfg.provider,
+                    action_key=cfg.action,
+                    params=cfg.params,
+                    deadline=overall_deadline,
+                )
+                step_output.setdefault("status", "SUCCESS")
+                value = step_output.get("text") or step_output.get("body") or value
+
             else:
                 raise ValueError(f"Unsupported workflow step type: {step_type!r}")
 
@@ -360,6 +382,8 @@ def process_log_task(self: Task, log_id: str) -> None:
             overall_deadline=overall_deadline,
             db=db,
             log_entry_id=log.id,
+            tenant_id=workflow.tenant_id,
+            user_id=workflow.user_id,
         )
 
         log.output_text = output_text

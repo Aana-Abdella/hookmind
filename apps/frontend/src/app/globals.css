@@ -21,20 +21,26 @@
     min-height: 100%;
   }
 
+  html {
+    scroll-behavior: smooth;
+  }
+
   body {
     @apply bg-slate-950 text-slate-50 antialiased;
-    background-image: radial-gradient(circle at 20% 20%, rgba(139, 58, 58, 0.16), transparent 30%),
-      radial-gradient(circle at 80% 10%, rgba(166, 84, 84, 0.10), transparent 25%);
+    background-image: radial-gradient(circle at 15% 5%, rgba(139, 58, 58, 0.18), transparent 34%),
+      radial-gradient(circle at 85% 0%, rgba(232, 179, 92, 0.10), transparent 28%),
+      radial-gradient(circle at 50% 100%, rgba(120, 60, 140, 0.10), transparent 40%);
+    background-attachment: fixed;
   }
 
   h1 {
     font-size: 2.25rem;
-    line-height: 1.2;
+    line-height: 1.1;
   }
 
   h2 {
     font-size: 1.75rem;
-    line-height: 1.25;
+    line-height: 1.2;
   }
 
   h3 {
@@ -53,6 +59,17 @@
   select {
     line-height: 1.5;
   }
+
+  ::selection {
+    background: rgba(246, 94, 119, 0.35);
+    color: #fff;
+  }
+
+  :focus-visible {
+    outline: 2px solid #f0c67c;
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
 }
 
 @layer utilities {
@@ -66,6 +83,55 @@
 
   .btn-secondary {
     @apply rounded-md border border-slate-700 bg-slate-900 px-4 py-2 text-sm font-medium text-slate-50 transition duration-150 ease-in-out hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60;
+  }
+
+  .bg-grid {
+    background-image: linear-gradient(to right, rgba(148, 163, 184, 0.09) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(148, 163, 184, 0.09) 1px, transparent 1px);
+    background-size: 56px 56px;
+    background-position: center top;
+  }
+
+  .bg-grid-fade {
+    -webkit-mask-image: radial-gradient(ellipse at 50% 0%, black 20%, transparent 75%);
+    mask-image: radial-gradient(ellipse at 50% 0%, black 20%, transparent 75%);
+  }
+
+  .text-gradient-warm {
+    background-image: linear-gradient(to right, #fbefD2, #ffaeB9, #c47a7a);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  .text-gradient-gold {
+    background-image: linear-gradient(to right, #fbefD2, #f7DCA6, #f0C67C);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
   }
 }
 

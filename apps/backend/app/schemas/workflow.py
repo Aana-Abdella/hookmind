@@ -2,9 +2,10 @@ import re
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 from app.services.http_step import HttpStepConfig
+from app.services.integrations.catalog import get_action, get_provider
 
 
 class WorkflowCreateRequest(BaseModel):
@@ -24,8 +25,18 @@ class WebhookTriggerConfig(BaseModel):
 class WorkflowTrigger(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["webhook"] = "webhook"
-    config: WebhookTriggerConfig = Field(default_factory=WebhookTriggerConfig)
+    type: Literal["webhook", "integration"] = "webhook"
+    config: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_trigger_config(self) -> "WorkflowTrigger":
+        if self.type == "integration":
+            cfg = IntegrationTriggerConfig(**self.config)
+            provider = get_provider(cfg.provider)
+            get_action(provider, cfg.event, kind="trigger")
+        else:
+            WebhookTriggerConfig(**self.config)
+        return self
 
 
 class AIStepConfig(BaseModel):
@@ -42,7 +53,7 @@ class WorkflowStep(BaseModel):
         max_length=80,
         pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$",
     )
-    type: Literal["ai", "http"]
+    type: Literal["ai", "http", "integration"]
     operation: str | None = None
     config: dict[str, Any] = Field(default_factory=dict)
 
@@ -57,7 +68,28 @@ class WorkflowStep(BaseModel):
             if operation != "summarize":
                 raise ValueError(f"Unsupported AI operation: {operation!r}")
             AIStepConfig(**self.config)
+        elif self.type == "integration":
+            cfg = IntegrationStepConfig(**self.config)
+            provider = get_provider(cfg.provider)
+            get_action(provider, cfg.action, kind="action")
         return self
+
+
+class IntegrationStepConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    provider: str
+    action: str
+    connection_id: str = Field(alias=AliasChoices("connection_id", "connectionId"))
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class IntegrationTriggerConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    provider: str
+    event: str
+    connection_id: str = Field(alias=AliasChoices("connection_id", "connectionId"))
 
 
 class WorkflowDefinition(BaseModel):
@@ -70,6 +102,7 @@ class WorkflowDefinition(BaseModel):
     _OUTPUT_FIELDS = {
         "http": frozenset({"status", "body", "headers", "truncated"}),
         "ai": frozenset({"text"}),
+        "integration": frozenset({"status", "text", "body"}),
     }
 
     @model_validator(mode="after")
@@ -82,7 +115,7 @@ class WorkflowDefinition(BaseModel):
     def _validate_step_references(self) -> None:
         positions = {step.id: index for index, step in enumerate(self.steps)}
         for position, step in enumerate(self.steps):
-            if step.type != "http":
+            if step.type not in ("http", "integration"):
                 continue
             texts: list[str] = [step.config.get("url", "")]
             texts.extend(step.config.get("headers", {}).values())
