@@ -1,5 +1,6 @@
 from app.models.entities import (
     ApiKey,
+    IntegrationConnection,
     LogEntry,
     LogStatusEnum,
     PlanEnum,
@@ -12,11 +13,13 @@ from app.models.entities import (
     TokenBlacklist,
     UsageSummary,
     User,
+    WebhookEvent,
     Workflow,
 )
 
 __all__ = [
     "ApiKey",
+    "IntegrationConnection",
     "LogEntry",
     "LogStatusEnum",
     "PlanEnum",
@@ -29,5 +32,6 @@ __all__ = [
     "TokenBlacklist",
     "UsageSummary",
     "User",
+    "WebhookEvent",
     "Workflow",
 ]

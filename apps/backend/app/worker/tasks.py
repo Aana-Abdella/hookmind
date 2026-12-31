@@ -18,13 +18,25 @@ import logging
 import time
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlparse
 
 from celery import Task
+from pydantic import ValidationError
 
+from app.core.redact import redact_text
 from app.db.session import SessionLocal
 from app.models import LogEntry, LogStatusEnum, StepLog, StepStatusEnum, UsageSummary, Workflow
+from app.schemas.workflow import IntegrationStepConfig, WorkflowDefinition
+from app.services.integrations.executor import execute_integration_step
 from app.services.ai_service import AIService
-from app.services.http_step import HttpStepConfig, HttpStepResult, SsrfError, execute_http_step
+from app.services.http_step import (
+    HttpPreparationError,
+    HttpStepConfig,
+    HttpStepResult,
+    SsrfError,
+    _execute_http_step_prepared,
+    _prepare_http_request,
+)
 from app.worker.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
@@ -50,6 +62,27 @@ def _now() -> datetime:
     return datetime.now(tz=timezone.utc)
 
 
+def _validation_error_summary(exc: ValidationError) -> str:
+    parts: list[str] = []
+    for error in exc.errors()[:5]:
+        location = ".".join(str(part) for part in error.get("loc", ()))
+        parts.append(f"{location or 'definition'}: {error.get('msg', 'invalid value')}")
+    return "; ".join(parts)
+
+
+def _safe_step_target(step: dict[str, Any]) -> str | None:
+    """Log only scheme://host, never path, query, or header values."""
+    if step.get("type") != "http":
+        if step.get("type") == "integration":
+            return f"integration:{step.get('config', {}).get('provider', '?')}"
+        return None
+    url = str(step.get("config", {}).get("url", ""))
+    parsed = urlparse(url)
+    if parsed.scheme and parsed.hostname:
+        return f"{parsed.scheme}://{parsed.hostname}"
+    return None
+
+
 def _run_definition(
     definition: dict,
     text: str,
@@ -57,6 +90,8 @@ def _run_definition(
     overall_deadline: float | None = None,
     db=None,
     log_entry_id: str | None = None,
+    tenant_id: str | None = None,
+    user_id: str | None = None,
 ) -> tuple[str, dict[str, dict[str, Any]]]:
     """Execute workflow steps in declaration order.
 
@@ -163,6 +198,23 @@ def _run_definition(
         step_output: dict[str, Any] = {}
         step_error: str | None = None
         step_failed = False
+        request_sent = False
+
+        step_started = time.monotonic()
+        http_method_for_log = (
+            str(step.get("config", {}).get("method", "")).upper()
+            if step_type == "http"
+            else None
+        )
+        logger.info(
+            "workflow_step_start log_id=%s step_id=%s index=%d type=%s method=%s target=%s",
+            log_entry_id,
+            step_id,
+            step_index,
+            step_type,
+            http_method_for_log or None,
+            _safe_step_target(step),
+        )
 
         try:
             if step_type == "ai":
@@ -189,10 +241,26 @@ def _run_definition(
                 except Exception as exc:
                     raise ValueError(f"Invalid HTTP step config for {step_id!r}: {exc}") from exc
 
-                result: HttpStepResult = execute_http_step(
-                    config,
-                    outputs,
-                    overall_deadline=overall_deadline,
+                # Prepare/validate without touching the network. If this fails,
+                # no request was sent and the step must stay FAILED (not
+                # NEEDS_REVIEW), otherwise a retry could be blocked forever.
+                try:
+                    prepared_config, resolved_ip, original_host, _original_scheme = _prepare_http_request(config, outputs)
+                except HttpPreparationError as exc:
+                    raise ValueError(f"HTTP step {step_id!r} not sent: {exc}") from exc
+
+                if time.monotonic() >= overall_deadline:
+                    raise ValueError(f"Overall execution deadline exceeded before HTTP step {step_id!r}")
+
+                # From here the request may reach the remote side. Any failure
+                # after this point leaves the outcome unknown for POST/PATCH.
+                request_sent = True
+                result: HttpStepResult = _execute_http_step_prepared(
+                    prepared_config,
+                    resolved_ip,
+                    original_host,
+                    _original_scheme,
+                    overall_deadline,
                 )
 
                 step_output = {
@@ -211,6 +279,23 @@ def _run_definition(
                 else:
                     value = result.body
 
+            elif step_type == "integration":
+                if db is None or tenant_id is None or user_id is None:
+                    raise ValueError("Integration step requires workflow ownership context")
+                cfg = IntegrationStepConfig(**step.get("config", {}))
+                step_output = execute_integration_step(
+                    db=db,
+                    connection_id=cfg.connection_id,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    provider_id=cfg.provider,
+                    action_key=cfg.action,
+                    params=cfg.params,
+                    deadline=overall_deadline,
+                )
+                step_output.setdefault("status", "SUCCESS")
+                value = step_output.get("text") or step_output.get("body") or value
+
             else:
                 raise ValueError(f"Unsupported workflow step type: {step_type!r}")
 
@@ -224,17 +309,17 @@ def _run_definition(
         if db is not None and step_log is not None:
             step_log.finished_at = _now()
             step_log.output = step_output if not step_failed else None
-            step_log.error_message = step_error
+            step_log.error_message = redact_text(step_error, 1000) if step_failed else None
 
             if step_failed:
-                # For non-idempotent methods that were sent (RUNNING when we
-                # crashed previously), we cannot know if the remote side acted.
-                # Mark NEEDS_REVIEW so the operator decides before retrying.
+                # For non-idempotent methods that were dispatched, the remote
+                # outcome may be unknown even when the HTTP call returned an
+                # error. Mark NEEDS_REVIEW so a retry cannot silently resend.
+                # Preparation/config failures before dispatch stay FAILED.
                 if (
                     step_type == "http"
                     and step.get("config", {}).get("method", "GET").upper() in _NON_IDEMPOTENT_METHODS
-                    and existing_row is not None
-                    and existing_row.status == StepStatusEnum.RUNNING
+                    and request_sent
                 ):
                     step_log.status = StepStatusEnum.NEEDS_REVIEW
                 else:
@@ -242,6 +327,19 @@ def _run_definition(
             else:
                 step_log.status = StepStatusEnum.SUCCESS
             db.commit()
+
+        duration_ms = int((time.monotonic() - step_started) * 1000)
+        logger.info(
+            "workflow_step_finish log_id=%s step_id=%s index=%d type=%s status=%s "
+            "duration_ms=%d error=%s",
+            log_entry_id,
+            step_id,
+            step_index,
+            step_type,
+            step_log.status.value if step_log is not None else StepStatusEnum.FAILED.value,
+            duration_ms,
+            redact_text(step_error, 500),
+        )
 
         if step_failed:
             raise ValueError(step_error)
@@ -266,6 +364,17 @@ def process_log_task(self: Task, log_id: str) -> None:
         if not workflow:
             raise ValueError("Workflow not found")
 
+        try:
+            WorkflowDefinition.model_validate(workflow.definition)
+        except ValidationError as exc:
+            log.status = LogStatusEnum.FAILED
+            log.error_message = "Invalid workflow definition: " + _validation_error_summary(exc)
+            log.updated_at = _now()
+            usage = db.query(UsageSummary).filter(UsageSummary.tenant_id == log.tenant_id).first()
+            _increment_usage(usage, success=False)
+            db.commit()
+            return
+
         overall_deadline = time.monotonic() + _OVERALL_DEADLINE_SECONDS
         output_text, _step_outputs = _run_definition(
             workflow.definition,
@@ -273,6 +382,8 @@ def process_log_task(self: Task, log_id: str) -> None:
             overall_deadline=overall_deadline,
             db=db,
             log_entry_id=log.id,
+            tenant_id=workflow.tenant_id,
+            user_id=workflow.user_id,
         )
 
         log.output_text = output_text
@@ -296,7 +407,7 @@ def process_log_task(self: Task, log_id: str) -> None:
             raise self.retry(exc=exc)
 
         log.status = LogStatusEnum.FAILED
-        log.error_message = str(exc)
+        log.error_message = redact_text(str(exc), 1000)
         log.updated_at = _now()
 
         usage = db.query(UsageSummary).filter(UsageSummary.tenant_id == log.tenant_id).first()

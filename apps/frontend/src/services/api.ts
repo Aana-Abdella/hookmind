@@ -227,6 +227,18 @@ export const executionsAPI = {
     api.post(`/executions/${id}/retry`, {}, { params: { organizationId } }),
 };
 
+export const integrationAPI = {
+  catalog: () => api.get('/integrations/catalog'),
+
+  list: () => api.get('/integrations'),
+
+  connect: (providerId: string, data: { apiKey?: string; demo?: boolean }) =>
+    api.post(`/integrations/${providerId}/connect`, data),
+
+  disconnect: (connectionId: string) =>
+    api.delete(`/integrations/connections/${connectionId}`),
+};
+
 export const teamAPI = {
   getMembers: (organizationId: string) =>
     api.get('/team/members', { params: { organizationId } }),

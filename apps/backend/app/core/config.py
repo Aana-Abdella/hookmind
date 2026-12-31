@@ -44,12 +44,14 @@ class Settings(BaseSettings):
     env: str = Field(default="development", alias="ENV")
     api_v1_prefix: str = "/api"
     backend_public_url: str = Field(default="http://localhost:4000", alias="BACKEND_PUBLIC_URL")
+    frontend_public_url: str = Field(default="http://localhost:3000", alias="FRONTEND_PUBLIC_URL")
 
     database_url: str = Field(alias="DATABASE_URL")
     redis_url: str = Field(alias="REDIS_URL")
 
     jwt_secret: str = Field(alias="JWT_SECRET")
     jwt_refresh_secret: str = Field(alias="JWT_REFRESH_SECRET")
+    oauth_credentials: dict[str, dict[str, str]] = Field(default_factory=dict, alias="OAUTH_CREDENTIALS")
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 7
 
@@ -62,7 +64,11 @@ class Settings(BaseSettings):
 
     auth_rate_limit: str = "10/minute"
     webhook_rate_limit: str = "60/minute"
+    webhook_workflow_rate_limit: str = "300/minute"
     api_rate_limit: str = "120/minute"
+    webhook_timestamp_tolerance_seconds: int = 300
+    webhook_max_body_bytes: int = 1_048_576
+    require_webhook_event_id: bool = True
 
     free_plan_limit: int = 100
     admin_seed_email: str = "admin@example.com"
