@@ -23,9 +23,10 @@ import urllib.parse
 from typing import Any
 
 import httpx
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.services.header_crypto import decrypt_header_value, is_encrypted, mask_header_value
+from app.services.secrets import is_secret_header
 
 logger = logging.getLogger(__name__)
 
@@ -36,11 +37,6 @@ logger = logging.getLogger(__name__)
 _IDEMPOTENT_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "DELETE", "OPTIONS", "PUT"})
 
 STEP_FAIL_STATUS_CODES: frozenset[int] = frozenset(range(400, 600))
-
-_SECRET_HEADER_PATTERN = re.compile(
-    r"(authorization|cookie|x-api-key|x-auth-token|secret|token|key|auth)",
-    re.IGNORECASE,
-)
 
 MAX_RESPONSE_BYTES: int = 1 * 1024 * 1024  # 1 MB
 
@@ -125,13 +121,9 @@ def _validate_url_ssrf(url: str) -> tuple[str, str, str]:
 # Header utilities
 # ---------------------------------------------------------------------------
 
-def _is_secret_header(name: str) -> bool:
-    return bool(_SECRET_HEADER_PATTERN.search(name))
-
-
 def _redact_headers(headers: dict[str, str]) -> dict[str, str]:
     return {
-        k: "[REDACTED]" if _is_secret_header(k) else v
+        k: "[REDACTED]" if is_secret_header(k) else v
         for k, v in headers.items()
     }
 
@@ -160,6 +152,8 @@ def _decrypt_request_headers(headers: dict[str, str]) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 
 class HttpStepConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     url: str = Field(min_length=1, max_length=2048)
     method: str = Field(default="GET")
     # Header values may be plain-text or Fernet-encrypted ("fernet:…").
@@ -220,7 +214,7 @@ class HttpStepConfig(BaseModel):
     def masked_headers(self) -> dict[str, str]:
         """Return headers safe for API responses — encrypted/secret values masked."""
         return {
-            k: mask_header_value(v) if (is_encrypted(v) or _is_secret_header(k)) else v
+            k: mask_header_value(v) if (is_encrypted(v) or is_secret_header(k)) else v
             for k, v in self.headers.items()
         }
 
@@ -373,7 +367,7 @@ def _strip_sensitive_response_headers(headers: httpx.Headers) -> dict[str, str]:
         lower = name.lower()
         if lower == "set-cookie":
             continue
-        result[name] = "[REDACTED]" if _is_secret_header(name) else value
+        result[name] = "[REDACTED]" if is_secret_header(name) else value
     return result
 
 
@@ -479,6 +473,38 @@ def _stream_bytes(raw: bytes) -> tuple[str, bool]:
     return raw.decode("utf-8", errors="replace"), truncated
 
 
+class HttpPreparationError(ValueError):
+    """Raised when an HTTP step cannot be prepared without sending a request."""
+
+
+def _prepare_http_request(
+    config: HttpStepConfig,
+    outputs: dict[str, dict[str, Any]],
+) -> tuple[HttpStepConfig, str, str, str]:
+    """Validate/substitute an HTTP step without touching the network.
+
+    Returns the effective config, the resolved IP, the original host and the
+    original scheme. Raises HttpPreparationError when no request may be sent
+    (SSRF block or unresolved/invalid substitution).
+    """
+    try:
+        original_scheme, original_host, resolved_ip = _validate_url_ssrf(config.url)
+    except SsrfError as exc:
+        raise HttpPreparationError(str(exc)) from exc
+
+    try:
+        config = _apply_substitutions(config, outputs, original_scheme, original_host)
+    except ValueError as exc:
+        raise HttpPreparationError(f"Substitution error: {exc}") from exc
+
+    try:
+        _, _, resolved_ip = _validate_url_ssrf(config.url)
+    except SsrfError as exc:
+        raise HttpPreparationError(str(exc)) from exc
+
+    return config, resolved_ip, original_host, original_scheme
+
+
 def execute_http_step(
     config: HttpStepConfig,
     outputs: dict[str, dict[str, Any]],
@@ -486,29 +512,27 @@ def execute_http_step(
     overall_deadline: float,
 ) -> HttpStepResult:
     """Execute one HTTP step, respecting the overall deadline."""
-
-    # --- SSRF + scheme validation on original URL ---
     try:
-        original_scheme, original_host, resolved_ip = _validate_url_ssrf(config.url)
-    except SsrfError as exc:
-        logger.warning("SSRF guard blocked URL %s: %s", _safe_log_url(config.url), exc)
-        return HttpStepResult(status_code=0, headers={}, body="", failed=True, error=str(exc))
-
-    # --- Output substitution ---
-    try:
-        config = _apply_substitutions(config, outputs, original_scheme, original_host)
-    except ValueError as exc:
+        prepared, resolved_ip, original_host, original_scheme = _prepare_http_request(config, outputs)
+    except HttpPreparationError as exc:
+        logger.warning("HTTP step preparation failed: %s", exc)
         return HttpStepResult(
-            status_code=0, headers={}, body="", failed=True, error=f"Substitution error: {exc}"
+            status_code=0, headers={}, body="", failed=True, error=str(exc)
         )
+    return _execute_http_step_prepared(
+        prepared, resolved_ip, original_host, original_scheme, overall_deadline
+    )
 
-    # --- Re-validate after substitution ---
-    try:
-        _, _, resolved_ip = _validate_url_ssrf(config.url)
-    except SsrfError as exc:
-        logger.warning("SSRF guard blocked substituted URL %s: %s", _safe_log_url(config.url), exc)
-        return HttpStepResult(status_code=0, headers={}, body="", failed=True, error=str(exc))
 
+def _execute_http_step_prepared(
+    config: HttpStepConfig,
+    resolved_ip: str,
+    original_host: str,
+    original_scheme: str,
+    overall_deadline: float,
+) -> HttpStepResult:
+    """Execute a prepared HTTP step. Callers must prepare first when a failed
+    attempt must not be classified as a sent non-idempotent request."""
     can_retry = config.retry_on_5xx and config.method in _IDEMPOTENT_METHODS
 
     current_url = config.url

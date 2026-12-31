@@ -38,13 +38,16 @@ Every rejection test asserts:
   3. The LogEntry in the DB is unchanged (no status mutation on rejection).
 """
 
+import json
+import time
 import uuid
 
 import pytest
 
-from app.models import LogEntry, LogStatusEnum, RoleEnum, Tenant, UsageSummary, User, Workflow
 from app.core.security import get_password_hash
+from app.models import LogEntry, LogStatusEnum, RoleEnum, Tenant, UsageSummary, User, Workflow
 from app.services.utils import generate_webhook_key
+from app.services.webhook_auth import compute_webhook_signature
 
 
 # ---------------------------------------------------------------------------
@@ -77,10 +80,24 @@ def _create_workflow(client, token: str) -> dict:
     return resp.json()["data"]
 
 
-def _trigger_webhook(client, monkeypatch, webhook_key: str) -> str:
-    """Fire the webhook with queue dispatch mocked out; return execution id."""
-    monkeypatch.setattr("app.worker.tasks.process_log_task.delay", lambda _id: None)
-    resp = client.post(f"/api/webhook/{webhook_key}", json={"text": "test input"})
+def _signed_headers(secret: str, body: bytes, event_id: str) -> dict[str, str]:
+    timestamp = str(int(time.time()))
+    return {
+        "Content-Type": "application/json",
+        "X-Flowforge-Timestamp": timestamp,
+        "X-Flowforge-Signature": f"v1={compute_webhook_signature(secret, timestamp, body)}",
+        "X-Flowforge-Event-Id": event_id,
+    }
+
+
+def _trigger_webhook(client, monkeypatch, workflow: dict, text: str = "test input") -> str:
+    """Fire the webhook with a valid signature and a unique event id."""
+    body = json.dumps({"text": text}).encode()
+    resp = client.post(
+        f"/api/webhook/{workflow['webhookKey']}",
+        content=body,
+        headers=_signed_headers(workflow["webhookSecret"], body, uuid.uuid4().hex),
+    )
     assert resp.status_code == 200, resp.text
     return resp.json()["data"]["jobId"]
 
@@ -108,8 +125,7 @@ def test_retry_cross_tenant_returns_404_and_queues_nothing(client, db_session, m
 
     wf_a = _create_workflow(client, token_a)
     # Trigger via webhook (dispatch already mocked).
-    resp = client.post(f"/api/webhook/{wf_a['webhookKey']}", json={"text": "hello"})
-    execution_id = resp.json()["data"]["jobId"]
+    execution_id = _trigger_webhook(client, monkeypatch, wf_a, "hello")
     queued.clear()  # discard the legitimate enqueue above
 
     status_before = _db_log_status(db_session, execution_id)
@@ -136,8 +152,7 @@ def test_cancel_cross_tenant_returns_404_and_does_not_mutate(client, db_session,
     token_b = _register_and_login(client, "tenant-b-cancel@example.com")
 
     wf_a = _create_workflow(client, token_a)
-    resp = client.post(f"/api/webhook/{wf_a['webhookKey']}", json={"text": "hello"})
-    execution_id = resp.json()["data"]["jobId"]
+    execution_id = _trigger_webhook(client, monkeypatch, wf_a, "hello")
 
     status_before = _db_log_status(db_session, execution_id)
 
@@ -159,8 +174,7 @@ def test_get_execution_cross_tenant_returns_404(client, monkeypatch):
     token_b = _register_and_login(client, "tenant-b-get@example.com")
 
     wf_a = _create_workflow(client, token_a)
-    resp = client.post(f"/api/webhook/{wf_a['webhookKey']}", json={"text": "hello"})
-    execution_id = resp.json()["data"]["jobId"]
+    execution_id = _trigger_webhook(client, monkeypatch, wf_a, "hello")
 
     response = client.get(
         f"/api/executions/{execution_id}",
@@ -309,8 +323,7 @@ def test_owner_can_cancel_own_pending_execution(client, monkeypatch):
     token = _register_and_login(client, "owner-cancel@example.com")
     wf = _create_workflow(client, token)
 
-    resp = client.post(f"/api/webhook/{wf['webhookKey']}", json={"text": "cancel me"})
-    execution_id = resp.json()["data"]["jobId"]
+    execution_id = _trigger_webhook(client, monkeypatch, wf, "cancel me")
 
     response = client.post(
         f"/api/executions/{execution_id}/cancel",
@@ -356,8 +369,7 @@ def test_admin_can_retry_any_tenants_execution(client, db_session, monkeypatch):
     )
     user_token = _register_and_login(client, "regular-for-admin-test@example.com")
     wf = _create_workflow(client, user_token)
-    resp = client.post(f"/api/webhook/{wf['webhookKey']}", json={"text": "admin will retry"})
-    execution_id = resp.json()["data"]["jobId"]
+    execution_id = _trigger_webhook(client, monkeypatch, wf, "admin will retry")
     queued.clear()
 
     # Admin retries across tenant boundary — must succeed.

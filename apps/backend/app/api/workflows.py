@@ -63,6 +63,16 @@ def update_workflow(
     return success_response(workflow, "Workflow updated")
 
 
+@router.post("/{workflow_id}/webhook-secret/rotate")
+def rotate_webhook_secret(
+    workflow_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    data = WorkflowService(db).rotate_webhook_secret(user=current_user, workflow_id=workflow_id)
+    return success_response(data, "Webhook secret rotated")
+
+
 @router.delete("/{workflow_id}")
 def delete_workflow(
     workflow_id: str,
